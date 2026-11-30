@@ -4,7 +4,6 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { RobotClient } from '../client';
-import type SessionManager from '../session-manager';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -1292,7 +1291,9 @@ describe('RobotClient', () => {
       // A reconnect calls connect() with no options; it must use the creds that were just tried.
       await client.connect();
       expect(next.getAccessToken).toHaveBeenCalledTimes(2);
-      expect(vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2]?.accessToken).toBe('next-token');
+      expect(vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2]?.accessToken).toBe(
+        'next-token',
+      );
     });
 
     it('times out a hung provider on a connect() with no options', async () => {
@@ -1480,43 +1481,24 @@ describe('RobotClient', () => {
       ).toBe(true);
     });
 
-    it('keeps its own session setting when a dial supersedes the lookup', async () => {
-      const client = setupClientMocks();
-      let releaseToken: ((token: string) => void) | undefined;
-      const slowProvider = {
-        type: 'access-token-provider' as const,
-        getAccessToken: async () =>
-          new Promise<string>((resolve) => {
-            releaseToken = resolve;
-          }),
-      };
+    it("drops a caller's authorization header so the provider's token wins", async () => {
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(createMockRobotServiceTransport());
+      const client = new RobotClient();
 
-      const first = client.dial({
-        host: 'first.viam.cloud',
-        signalingAddress: 'https://first-signaling.viam.com',
-        credentials: slowProvider,
-        disableSessions: true,
+      await client.dial({
+        host: TEST_LOCAL_HOST,
         noReconnect: true,
-      });
-      await vi.waitFor(() => {
-        expect(releaseToken).toBeDefined();
-      });
-
-      // Turns sessions back on while the first connect awaits its token.
-      const second = client.dial({
-        host: 'second.viam.cloud',
-        signalingAddress: 'https://second-signaling.viam.com',
         credentials: createProvider(),
-        noReconnect: true,
+        extraHeaders: { authorization: 'Bearer stale', 'x-extra': 'kept' },
       });
-      releaseToken!('first-token');
-      await Promise.allSettled([first, second]);
 
-      // The first connect started with sessions disabled, so its robot client skips the session transport.
-      const { sessionManager } = client as unknown as { sessionManager: SessionManager };
-      const sessionUnary = vi.spyOn(sessionManager.transport, 'unary');
-      await client.resourceNames();
-      expect(sessionUnary).not.toHaveBeenCalled();
+      // A direct transport applies extraHeaders after per-call headers, so this one would win.
+      const headers = new Headers(
+        vi.mocked(rpcModule.dialDirect).mock.calls.at(-1)?.[1]?.extraHeaders,
+      );
+      expect(headers.get('authorization')).toBeNull();
+      expect(headers.get('x-extra')).toBe('kept');
+      await client.disconnect();
     });
 
     it('sends a fresh token on every call of a direct gRPC connection', async () => {

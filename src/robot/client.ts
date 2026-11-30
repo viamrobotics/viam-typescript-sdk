@@ -1027,7 +1027,6 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     const serviceHost = this.serviceHost;
     const webrtcHost = this.webrtcOptions.host;
     const signalingAddress = this.webrtcOptions.signalingAddress || serviceHost;
-    const sessionsDisabled = this.sessionOptions.disabled;
 
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
@@ -1047,7 +1046,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
      * Only reset session if credentials have changed or if explicitly required;
      * otherwise our session and authentication context will no longer match.
      */
-    if (!creds || creds !== this.savedCreds || sessionsDisabled) {
+    if (!creds || creds !== this.savedCreds || this.sessionOptions.disabled) {
       this.sessionManager.reset();
     }
 
@@ -1099,6 +1098,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         if (isCredential(creds)) {
           opts.credentials = creds;
         } else if (creds.type === 'access-token-provider') {
+          /*
+           * The provider's token must win. A direct transport applies extraHeaders after per-call
+           * headers, so a caller's authorization header would replace the provider's on every call.
+           */
+          mergedHeaders.delete('authorization');
           /*
            * WebRTC signaling authenticates once per dial, so ask for a fresh token now. A direct
            * connection instead asks the provider on every call; see the wrapping below.
@@ -1206,7 +1210,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         await this.gRPCConnectionManager.start();
       }
 
-      const clientTransport = sessionsDisabled
+      const clientTransport = this.sessionOptions.disabled
         ? this.transport
         : this.sessionManager.transport;
 

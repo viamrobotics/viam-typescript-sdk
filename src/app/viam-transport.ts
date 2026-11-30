@@ -28,7 +28,8 @@ export interface AccessToken {
  * Because it runs on every request, and concurrent requests call it concurrently, `getAccessToken`
  * should be cheap: return a cached token, refresh only when it is near expiry, and share one
  * pending refresh among concurrent callers. A provider that makes a refresh request on every call
- * sends one per RPC.
+ * sends one per RPC. It must also always settle (resolve or throw): a call with no timeout, or a
+ * dial with `dialTimeoutMs: 0`, waits on it indefinitely.
  *
  * If `getAccessToken` throws a `ConnectError`, the request fails with that error and its code. Any
  * other thrown error fails the request as `Code.Unknown`, which a robot client treats as a
