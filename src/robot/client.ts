@@ -9,7 +9,11 @@ import {
 } from '@connectrpc/connect';
 import { backOff, type IBackOffOptions } from 'exponential-backoff';
 import { UuidTool } from 'uuid-tool';
-import { isCredential, type Credentials } from '../app/viam-transport';
+import {
+  AccessTokenProviderTransport,
+  resolveAccessToken,
+} from '../app/access-token-provider-transport';
+import { isCredential, type AccessTokenProvider, type Credentials } from '../app/viam-transport';
 import { assertExists } from '../assert';
 import { DIAL_TIMEOUT } from '../constants';
 import { writeDebugLog } from '../debug';
@@ -71,7 +75,7 @@ interface ICEServer {
 /** Options required to dial a robot via WebRTC. */
 export interface DialWebRTCConf {
   host: string;
-  credentials?: Credentials;
+  credentials?: Credentials | AccessTokenProvider;
   disableSessions?: boolean;
   noReconnect?: boolean;
   /** @default 10. */
@@ -139,7 +143,7 @@ export interface DialWebRTCConf {
 /** Options required to dial a robot via gRPC. */
 export interface DialDirectConf {
   host: string;
-  credentials?: Credentials;
+  credentials?: Credentials | AccessTokenProvider;
   disableSessions?: boolean;
   noReconnect?: boolean;
   reconnectMaxAttempts?: number;
@@ -194,7 +198,7 @@ interface SessionOptions {
 }
 
 export interface ConnectOptions {
-  creds?: Credentials;
+  creds?: Credentials | AccessTokenProvider;
   priority?: number;
 
   /**
@@ -336,7 +340,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private currentDialAbortSignal: DialAbortSignal | undefined;
 
-  private savedCreds: Credentials | undefined;
+  private savedCreds: Credentials | AccessTokenProvider | undefined;
 
   private closed: boolean;
 
@@ -1068,6 +1072,14 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       if (creds) {
         if (isCredential(creds)) {
           opts.credentials = creds;
+        } else if (creds.type === 'access-token-provider') {
+          /*
+           * WebRTC signaling authenticates once per dial, so ask for a fresh token now. A direct
+           * connection instead asks the provider on every call; see the wrapping below.
+           */
+          if (this.webrtcOptions.enabled) {
+            opts.accessToken = await resolveAccessToken(creds, undefined, dialTimeoutMs);
+          }
         } else {
           opts.accessToken = creds.payload;
         }
@@ -1155,8 +1167,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         this.peerConn.addEventListener('track', this.onTrack);
       } else {
         this.connectionId = connectionId;
+        const directTransport = await dialDirect(this.serviceHost, opts);
         this.transport = wrapTransportWithDebugLogging(
-          await dialDirect(this.serviceHost, opts),
+          creds?.type === 'access-token-provider'
+            ? new AccessTokenProviderTransport(directTransport, creds)
+            : directTransport,
           connectionId,
         );
         await this.gRPCConnectionManager.start();

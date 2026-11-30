@@ -13,7 +13,72 @@ import {
   type Transport,
   type UnaryResponse,
 } from '@connectrpc/connect';
-import { cloneHeaders } from '../rpc/dial';
+import type { AccessTokenProvider } from './viam-transport';
+
+/**
+ * Asks the provider for a token, honoring the call's abort signal and timeout. Every failure is a
+ * `ConnectError`: a provider that throws, or returns an empty or non-string token, fails as
+ * `Code.Unauthenticated` (a thrown `ConnectError` keeps its code); an aborted signal fails as
+ * `Code.Canceled`; an expired timeout fails as `Code.DeadlineExceeded`.
+ */
+export const resolveAccessToken = async (
+  provider: AccessTokenProvider,
+  signal?: AbortSignal,
+  timeoutMs?: number,
+): Promise<string> => {
+  if (signal?.aborted) {
+    throw ConnectError.from(signal.reason, Code.Canceled);
+  }
+
+  const lookup = (async () => {
+    let accessToken: unknown;
+    try {
+      // Called on the provider so a class-method provider keeps its `this`.
+      accessToken = await provider.getAccessToken();
+    } catch (error) {
+      // Callers branch on ConnectError codes, so a failed lookup reads like a rejected token.
+      throw ConnectError.from(error, Code.Unauthenticated);
+    }
+    if (typeof accessToken !== 'string' || accessToken === '') {
+      throw new ConnectError('access token provider returned no token', Code.Unauthenticated);
+    }
+    return accessToken;
+  })();
+
+  if (signal === undefined && (timeoutMs === undefined || timeoutMs <= 0)) {
+    return lookup;
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    if (signal) {
+      onAbort = () => {
+        reject(ConnectError.from(signal.reason, Code.Canceled));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        reject(
+          new ConnectError(
+            `access token lookup exceeded ${timeoutMs}ms timeout`,
+            Code.DeadlineExceeded,
+          ),
+        );
+      }, timeoutMs);
+    }
+  });
+
+  try {
+    return await Promise.race([lookup, interrupted]);
+  } finally {
+    clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+};
 
 /**
  * Wraps a transport so every call carries the token the provider returns at call time, not the
@@ -22,11 +87,11 @@ import { cloneHeaders } from '../rpc/dial';
  */
 export class AccessTokenProviderTransport implements Transport {
   protected readonly transport: Transport;
-  protected readonly getAccessToken: () => string | Promise<string>;
+  protected readonly provider: AccessTokenProvider;
 
-  constructor(transport: Transport, getAccessToken: () => string | Promise<string>) {
+  constructor(transport: Transport, provider: AccessTokenProvider) {
     this.transport = transport;
-    this.getAccessToken = getAccessToken;
+    this.provider = provider;
   }
 
   public unary = async <I extends Message<I> = AnyMessage, O extends Message<O> = AnyMessage>(
@@ -37,16 +102,18 @@ export class AccessTokenProviderTransport implements Transport {
     header: HeadersInit | undefined,
     message: PartialMessage<I>,
     contextValues?: ContextValues,
-  ): Promise<UnaryResponse<I, O>> =>
-    this.transport.unary(
+  ): Promise<UnaryResponse<I, O>> => {
+    const { headers, remainingMs } = await this.withAuthorization(header, signal, timeoutMs);
+    return this.transport.unary(
       service,
       method,
       signal,
-      timeoutMs,
-      await this.withAuthorization(header),
+      remainingMs,
+      headers,
       message,
       contextValues,
     );
+  };
 
   public stream = async <I extends Message<I> = AnyMessage, O extends Message<O> = AnyMessage>(
     service: ServiceType,
@@ -56,27 +123,34 @@ export class AccessTokenProviderTransport implements Transport {
     header: HeadersInit | undefined,
     input: AsyncIterable<PartialMessage<I>>,
     contextValues?: ContextValues,
-  ): Promise<StreamResponse<I, O>> =>
-    this.transport.stream(
+  ): Promise<StreamResponse<I, O>> => {
+    const { headers, remainingMs } = await this.withAuthorization(header, signal, timeoutMs);
+    return this.transport.stream(
       service,
       method,
       signal,
-      timeoutMs,
-      await this.withAuthorization(header),
+      remainingMs,
+      headers,
       input,
       contextValues,
     );
+  };
 
-  private async withAuthorization(header: HeadersInit | undefined): Promise<Headers> {
-    let accessToken: string;
-    try {
-      accessToken = await this.getAccessToken();
-    } catch (error) {
-      // Callers branch on ConnectError codes, so a failed lookup reads like a rejected token.
-      throw ConnectError.from(error, Code.Unauthenticated);
-    }
-    const headers = cloneHeaders(header);
+  private async withAuthorization(
+    header: HeadersInit | undefined,
+    signal: AbortSignal | undefined,
+    timeoutMs: number | undefined,
+  ): Promise<{ headers: Headers; remainingMs: number | undefined }> {
+    const started = Date.now();
+    const accessToken = await resolveAccessToken(this.provider, signal, timeoutMs);
+    // Not rpc/dial's cloneHeaders: importing rpc/dial here would create an import cycle.
+    const headers = new Headers(header);
     headers.set('authorization', `Bearer ${accessToken}`);
-    return headers;
+    // The token lookup spends part of the call's deadline; pass the rest on.
+    const remainingMs =
+      timeoutMs === undefined || timeoutMs <= 0
+        ? timeoutMs
+        : Math.max(1, timeoutMs - (Date.now() - started));
+    return { headers, remainingMs };
   }
 }

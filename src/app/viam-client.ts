@@ -92,11 +92,7 @@ export class ViamClient {
 
     return createRobotClient({
       host: address,
-      // Robot dialing takes a fixed token, so a provider is resolved once, here.
-      credentials:
-        this.credentials.type === 'access-token-provider'
-          ? { type: 'access-token', payload: await this.credentials.getAccessToken() }
-          : this.credentials,
+      credentials: this.credentials,
       signalingAddress: 'https://app.viam.com:443',
       reconnectMaxAttempts: 1,
     });

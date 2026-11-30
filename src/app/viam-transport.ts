@@ -27,16 +27,18 @@ export interface AccessToken {
  * throws, the request fails with a `ConnectError` whose code is `Code.Unauthenticated`, unless the
  * thrown error is already a `ConnectError`.
  *
- * Accepted by {@link createViamClient} only. Machine connections dial with a fixed token, so
- * `ViamClient.connectToMachine` resolves the provider once and passes the result as an
- * {@link AccessToken}.
+ * Also accepted by `createRobotClient` (and so by `ViamClient.connectToMachine`): the provider is
+ * asked for a token on every dial and reconnect, and on every call of a direct gRPC connection.
+ * WebRTC calls run over an already-authenticated peer connection and need no token.
  */
 export interface AccessTokenProvider {
   type: 'access-token-provider';
   getAccessToken: () => string | Promise<string>;
 }
 
-export const isCredential = (object: Credentials | undefined): object is Credential => {
+export const isCredential = (
+  object: Credentials | AccessTokenProvider | undefined,
+): object is Credential => {
   return object !== undefined && 'authEntity' in object;
 };
 
@@ -47,7 +49,7 @@ export const createViamTransport = async (
 ): Promise<Transport> => {
   if (credential.type === 'access-token-provider') {
     const transport = await dialDirect(serviceHost, { extraHeaders: clientHeaders });
-    return new AccessTokenProviderTransport(transport, credential.getAccessToken);
+    return new AccessTokenProviderTransport(transport, credential);
   }
   if (credential.type === 'access-token') {
     return dialDirect(serviceHost, {

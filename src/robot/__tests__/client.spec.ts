@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 
+import { createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { RobotClient } from '../client';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -1246,6 +1248,65 @@ describe('RobotClient', () => {
         .filter((entry) => entry.event === 'ice_disconnected');
       expect(disconnectedEntries).toHaveLength(1);
       expect(disconnectedEntries[0]!.connectionId).toBeDefined();
+    });
+  });
+
+  describe('access token provider', () => {
+    const createProvider = () => {
+      let count = 0;
+      return {
+        type: 'access-token-provider' as const,
+        getAccessToken: vi.fn(() => {
+          count += 1;
+          return `token-${count}`;
+        }),
+      };
+    };
+
+    it('asks the provider for a fresh signaling token on every WebRTC dial', async () => {
+      const client = setupClientMocks();
+      const provider = createProvider();
+
+      await client.dial({ ...baseDialConfig, credentials: provider });
+      await client.connect();
+
+      const calls = vi.mocked(rpcModule.dialWebRTC).mock.calls;
+      expect(calls.at(-2)?.[2]?.accessToken).toBe('token-1');
+      expect(calls.at(-1)?.[2]?.accessToken).toBe('token-2');
+    });
+
+    it('sends a fresh token on every call of a direct gRPC connection', async () => {
+      const seen: (string | null)[] = [];
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, {
+            getOperations: () => ({ operations: [] }),
+            resourceNames: (_request, context) => {
+              seen.push(context.requestHeader.get('authorization'));
+              return { resources: [] };
+            },
+          });
+        }),
+      );
+      const client = new RobotClient();
+      const provider = createProvider();
+
+      await client.dial({
+        host: TEST_LOCAL_HOST,
+        noReconnect: true,
+        disableSessions: true,
+        credentials: provider,
+      });
+      await client.resourceNames();
+      await client.resourceNames();
+
+      // The dial itself must not bake a fixed token into the transport.
+      expect(vi.mocked(rpcModule.dialDirect).mock.calls.at(-1)?.[1]?.accessToken).toBeUndefined();
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatch(/^Bearer token-\d+$/u);
+      expect(seen[1]).toMatch(/^Bearer token-\d+$/u);
+      expect(seen[1]).not.toBe(seen[0]);
+      await client.disconnect();
     });
   });
 });
