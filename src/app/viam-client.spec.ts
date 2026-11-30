@@ -154,7 +154,7 @@ describe('ViamClient', () => {
 
     it('resolves an access token provider to an access token for the robot client', async () => {
       options = {
-        credentials: { type: 'access-token-provider', payload: () => 'providedToken' },
+        credentials: { type: 'access-token-provider', getAccessToken: () => 'providedToken' },
       };
       const client = await subject();
       await client.connectToMachine({ host: 'test.machine.host' });

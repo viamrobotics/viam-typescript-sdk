@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import type { Transport } from '@connectrpc/connect';
+import { Code, ConnectError, type Transport } from '@connectrpc/connect';
 import { describe, expect, it, vi } from 'vitest';
 import { dialDirect } from '../rpc';
 import { createViamTransport } from './viam-transport';
@@ -26,7 +26,7 @@ describe('createViamTransport with an access token provider', () => {
     let token = 'first';
     const transport = await createViamTransport('https://app.viam.com', {
       type: 'access-token-provider',
-      payload: async () => Promise.resolve(token),
+      getAccessToken: async () => Promise.resolve(token),
     });
 
     await transport.unary(...([{}, {}, undefined, undefined, {}, {}] as unknown as UnaryArgs));
@@ -43,7 +43,7 @@ describe('createViamTransport with an access token provider', () => {
 
     const transport = await createViamTransport('https://app.viam.com', {
       type: 'access-token-provider',
-      payload: () => 'token',
+      getAccessToken: () => 'token',
     });
 
     await transport.stream(
@@ -53,5 +53,26 @@ describe('createViamTransport with an access token provider', () => {
     const headers = sentHeaders(inner.stream.mock.calls[0]);
     expect(headers.get('authorization')).toBe('Bearer token');
     expect(headers.get('x-call')).toBe('kept');
+  });
+
+  it('fails the call as unauthenticated when the provider throws', async () => {
+    const inner = createMockTransport();
+    vi.mocked(dialDirect).mockResolvedValue(inner);
+
+    const transport = await createViamTransport('https://app.viam.com', {
+      type: 'access-token-provider',
+      getAccessToken: () => {
+        throw new Error('logged out');
+      },
+    });
+
+    const call = transport.unary(
+      ...([{}, {}, undefined, undefined, {}, {}] as unknown as UnaryArgs),
+    );
+
+    await expect(call).rejects.toSatisfy(
+      (error) => error instanceof ConnectError && error.code === Code.Unauthenticated,
+    );
+    expect(inner.unary).not.toHaveBeenCalled();
   });
 });

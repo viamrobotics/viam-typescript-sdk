@@ -5,7 +5,14 @@ import type {
   PartialMessage,
   ServiceType,
 } from '@bufbuild/protobuf';
-import type { ContextValues, StreamResponse, Transport, UnaryResponse } from '@connectrpc/connect';
+import {
+  Code,
+  ConnectError,
+  type ContextValues,
+  type StreamResponse,
+  type Transport,
+  type UnaryResponse,
+} from '@connectrpc/connect';
 import { cloneHeaders } from '../rpc/dial';
 
 /**
@@ -61,8 +68,15 @@ export class AccessTokenProviderTransport implements Transport {
     );
 
   private async withAuthorization(header: HeadersInit | undefined): Promise<Headers> {
+    let accessToken: string;
+    try {
+      accessToken = await this.getAccessToken();
+    } catch (error) {
+      // Callers branch on ConnectError codes, so a failed lookup reads like a rejected token.
+      throw ConnectError.from(error, Code.Unauthenticated);
+    }
     const headers = cloneHeaders(header);
-    headers.set('authorization', `Bearer ${await this.getAccessToken()}`);
+    headers.set('authorization', `Bearer ${accessToken}`);
     return headers;
   }
 }

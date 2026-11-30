@@ -22,8 +22,10 @@ export interface AccessToken {
 
 /**
  * Supplies the access token for each request to Viam app. Use it in place of {@link AccessToken}
- * when the token is short-lived: the client calls `payload` before every request, so a token the
- * caller refreshes after the client was created is still the one sent.
+ * when the token is short-lived: the client calls `getAccessToken` before every request, so a token
+ * the caller refreshes after the client was created is still the one sent. If `getAccessToken`
+ * throws, the request fails with a `ConnectError` whose code is `Code.Unauthenticated`, unless the
+ * thrown error is already a `ConnectError`.
  *
  * Accepted by {@link createViamClient} only. Machine connections dial with a fixed token, so
  * `ViamClient.connectToMachine` resolves the provider once and passes the result as an
@@ -31,7 +33,7 @@ export interface AccessToken {
  */
 export interface AccessTokenProvider {
   type: 'access-token-provider';
-  payload: () => string | Promise<string>;
+  getAccessToken: () => string | Promise<string>;
 }
 
 export const isCredential = (object: Credentials | undefined): object is Credential => {
@@ -45,7 +47,7 @@ export const createViamTransport = async (
 ): Promise<Transport> => {
   if (credential.type === 'access-token-provider') {
     const transport = await dialDirect(serviceHost, { extraHeaders: clientHeaders });
-    return new AccessTokenProviderTransport(transport, credential.payload);
+    return new AccessTokenProviderTransport(transport, credential.getAccessToken);
   }
   if (credential.type === 'access-token') {
     return dialDirect(serviceHost, {
