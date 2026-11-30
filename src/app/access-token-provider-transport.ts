@@ -13,13 +13,14 @@ import {
   type Transport,
   type UnaryResponse,
 } from '@connectrpc/connect';
+import { cloneHeaders } from '../rpc/headers';
 import type { AccessTokenProvider } from './viam-transport';
 
 /**
  * Asks the provider for a token, honoring the call's abort signal and timeout. Every failure is a
- * `ConnectError`: a provider that throws, or returns an empty or non-string token, fails as
- * `Code.Unauthenticated` (a thrown `ConnectError` keeps its code); an aborted signal fails as
- * `Code.Canceled`; an expired timeout fails as `Code.DeadlineExceeded`.
+ * `ConnectError`: a thrown `ConnectError` keeps its code; any other thrown error fails as
+ * `Code.Unknown`; an empty or non-string token fails as `Code.Unauthenticated`; an aborted signal
+ * fails as `Code.Canceled`; an expired timeout fails as `Code.DeadlineExceeded`.
  */
 export const resolveAccessToken = async (
   provider: AccessTokenProvider,
@@ -36,8 +37,13 @@ export const resolveAccessToken = async (
       // Called on the provider so a class-method provider keeps its `this`.
       accessToken = await provider.getAccessToken();
     } catch (error) {
-      // Callers branch on ConnectError codes, so a failed lookup reads like a rejected token.
-      throw ConnectError.from(error, Code.Unauthenticated);
+      /*
+       * Code.Unknown, not Code.Unauthenticated: a provider usually throws because a refresh request
+       * failed (offline, server hiccup), which is worth retrying. RobotClient never retries
+       * Unauthenticated, so that code would end reconnection on the first blip. A provider that
+       * means "no session" throws a ConnectError with Code.Unauthenticated, which is kept.
+       */
+      throw ConnectError.from(error, Code.Unknown);
     }
     if (typeof accessToken !== 'string' || accessToken === '') {
       throw new ConnectError('access token provider returned no token', Code.Unauthenticated);
@@ -143,8 +149,8 @@ export class AccessTokenProviderTransport implements Transport {
   ): Promise<{ headers: Headers; remainingMs: number | undefined }> {
     const started = Date.now();
     const accessToken = await resolveAccessToken(this.provider, signal, timeoutMs);
-    // Not rpc/dial's cloneHeaders: importing rpc/dial here would create an import cycle.
-    const headers = new Headers(header);
+    const headers = cloneHeaders(header);
+    // Overrides any per-call authorization header, as AuthenticatedTransport does for a static token.
     headers.set('authorization', `Bearer ${accessToken}`);
     // The token lookup spends part of the call's deadline; pass the rest on.
     const remainingMs =

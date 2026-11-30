@@ -55,14 +55,37 @@ describe('createViamTransport with an access token provider', () => {
     expect(headers.get('x-call')).toBe('kept');
   });
 
-  it('fails the call as unauthenticated when the provider throws', async () => {
+  it('fails the call as unknown, keeping the cause, when the provider throws a plain error', async () => {
+    const inner = createMockTransport();
+    vi.mocked(dialDirect).mockResolvedValue(inner);
+    const thrown = new TypeError('Failed to fetch');
+
+    const transport = await createViamTransport('https://app.viam.com', {
+      type: 'access-token-provider',
+      getAccessToken: () => {
+        throw thrown;
+      },
+    });
+
+    const call = transport.unary(
+      ...([{}, {}, undefined, undefined, {}, {}] as unknown as UnaryArgs),
+    );
+
+    await expect(call).rejects.toSatisfy(
+      (error) =>
+        error instanceof ConnectError && error.code === Code.Unknown && error.cause === thrown,
+    );
+    expect(inner.unary).not.toHaveBeenCalled();
+  });
+
+  it('keeps the code of a ConnectError the provider throws', async () => {
     const inner = createMockTransport();
     vi.mocked(dialDirect).mockResolvedValue(inner);
 
     const transport = await createViamTransport('https://app.viam.com', {
       type: 'access-token-provider',
       getAccessToken: () => {
-        throw new Error('logged out');
+        throw new ConnectError('logged out', Code.Unauthenticated);
       },
     });
 

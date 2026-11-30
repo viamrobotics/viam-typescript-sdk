@@ -1009,6 +1009,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     const connectionId = UuidTool.newUuid();
 
+    /*
+     * Read the dial target now, before any await. A dial() made while this connect is awaiting
+     * (e.g. the access token lookup) overwrites these fields, and this connect must not send the
+     * token it got for these creds to that other host.
+     */
+    const webrtcEnabled = this.webrtcOptions.enabled;
+    const serviceHost = this.serviceHost;
+    const webrtcHost = this.webrtcOptions.host;
+    const signalingAddress = this.webrtcOptions.signalingAddress || serviceHost;
+
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
     });
@@ -1034,8 +1044,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     try {
       writeDebugLog('dial_started', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
         attempt: this.currentRetryAttempt,
       });
 
@@ -1077,8 +1087,15 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
            * WebRTC signaling authenticates once per dial, so ask for a fresh token now. A direct
            * connection instead asks the provider on every call; see the wrapping below.
            */
-          if (this.webrtcOptions.enabled) {
-            opts.accessToken = await resolveAccessToken(creds, undefined, dialTimeoutMs);
+          if (webrtcEnabled) {
+            // opts.dialTimeoutMs, not dialTimeoutMs: a reconnect calls connect() with no options.
+            const timeoutMs = opts.dialTimeoutMs;
+            const started = Date.now();
+            opts.accessToken = await resolveAccessToken(creds, undefined, timeoutMs);
+            // The lookup spends part of the dial's deadline; give signaling only the rest.
+            if (timeoutMs !== undefined && timeoutMs > 0) {
+              opts.dialTimeoutMs = Math.max(1, timeoutMs - (Date.now() - started));
+            }
           }
         } else {
           opts.accessToken = creds.payload;
@@ -1093,18 +1110,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       // Save creds
       this.savedCreds = creds;
 
-      if (this.webrtcOptions.enabled) {
+      if (webrtcEnabled) {
         // This should not have to be checked but tsc can't tell the difference...
         if (opts.webrtcOptions) {
           opts.webrtcOptions.signalingCredentials = opts.credentials;
         }
 
-        const signalingAddress = this.webrtcOptions.signalingAddress || this.serviceHost;
         const webRTCConn = await dialWebRTC(
           signalingAddress,
-          this.webrtcOptions.host,
+          webrtcHost,
           opts,
-          this.serviceHost !== '' && signalingAddress !== this.serviceHost,
+          serviceHost !== '' && signalingAddress !== serviceHost,
         );
 
         this.peerConn = webRTCConn.peerConnection;
@@ -1167,7 +1183,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         this.peerConn.addEventListener('track', this.onTrack);
       } else {
         this.connectionId = connectionId;
-        const directTransport = await dialDirect(this.serviceHost, opts);
+        const directTransport = await dialDirect(serviceHost, opts);
         this.transport = wrapTransportWithDebugLogging(
           creds?.type === 'access-token-provider'
             ? new AccessTokenProviderTransport(directTransport, creds)
@@ -1185,8 +1201,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
       writeDebugLog('dial_success', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
       });
       this.emit(MachineConnectionEvent.CONNECTED, {});
     } catch (error) {
@@ -1195,8 +1211,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       // TODO(ethanlook): clean this up
       writeDebugLog('dial_failed', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
         error: error instanceof Error ? error.message : String(error),
       });
       if (!this.isReconnecting) {

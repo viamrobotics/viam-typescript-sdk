@@ -23,9 +23,13 @@ export interface AccessToken {
 /**
  * Supplies the access token for each request to Viam app. Use it in place of {@link AccessToken}
  * when the token is short-lived: the client calls `getAccessToken` before every request, so a token
- * the caller refreshes after the client was created is still the one sent. If `getAccessToken`
- * throws, the request fails with a `ConnectError` whose code is `Code.Unauthenticated`, unless the
- * thrown error is already a `ConnectError`.
+ * the caller refreshes after the client was created is still the one sent.
+ *
+ * If `getAccessToken` throws a `ConnectError`, the request fails with that error and its code. Any
+ * other thrown error fails the request as `Code.Unknown`, which a robot client treats as a
+ * temporary failure and keeps reconnecting through. To report that there is no valid session and
+ * stop reconnection, throw `new ConnectError(message, Code.Unauthenticated)`. Returning an empty
+ * token also fails as `Code.Unauthenticated`.
  *
  * Also accepted by `createRobotClient` (and so by `ViamClient.connectToMachine`): the provider is
  * asked for a token on every dial and reconnect, and on every call of a direct gRPC connection.
