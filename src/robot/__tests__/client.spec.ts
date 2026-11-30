@@ -1384,6 +1384,19 @@ describe('RobotClient', () => {
       expect(failed).toHaveLength(0);
     });
 
+    it('applies the usual retry checks to a ConnectError the provider throws', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementation(() => {
+        throw new ConnectError('invalid client configuration', Code.Unknown);
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).not.toHaveBeenCalled();
+      expect(provider.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(failed).toHaveLength(1);
+    });
+
     it('stops reconnecting when the provider throws an Unauthenticated ConnectError', async () => {
       const provider = createProvider();
       provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementation(() => {
@@ -1479,6 +1492,42 @@ describe('RobotClient', () => {
           .mocked(rpcModule.dialWebRTC)
           .mock.calls.some(([, , opts]) => opts?.accessToken === 'first-token'),
       ).toBe(true);
+    });
+
+    it('times out a hung provider on a direct gRPC dial', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = new RobotClient();
+        const provider = createProvider();
+        provider.getAccessToken.mockImplementation(
+          async () =>
+            new Promise<string>(() => {
+              // never settles
+            }),
+        );
+
+        const outcome = client
+          .dial({
+            host: TEST_LOCAL_HOST,
+            noReconnect: true,
+            credentials: provider,
+            dialTimeoutMs: TEST_DIAL_TIMEOUT_MS,
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+        await vi.advanceTimersByTimeAsync(TEST_DIAL_TIMEOUT_MS);
+
+        const error = await outcome;
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).cause).toEqual([
+          expect.objectContaining({ code: Code.DeadlineExceeded }),
+        ]);
+        expect(vi.mocked(rpcModule.dialDirect)).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("drops a caller's authorization header so the provider's token wins", async () => {

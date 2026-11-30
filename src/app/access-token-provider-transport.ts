@@ -20,8 +20,8 @@ import type { AccessTokenProvider } from './viam-transport';
 const providerErrors = new WeakSet<ConnectError>();
 
 /**
- * Whether `error` came from an {@link AccessTokenProvider}. The provider's message is kept but is
- * not ours, so retry decisions should use only the error's code.
+ * Whether `error` wraps a non-`ConnectError` thrown by an {@link AccessTokenProvider}. Its message
+ * is the provider's, not a description of the dial, so retry decisions should use only its code.
  */
 export const isAccessTokenProviderError = (error: unknown): error is ConnectError =>
   error instanceof ConnectError && providerErrors.has(error);
@@ -53,6 +53,10 @@ export const resolveAccessToken = async (
        * Unauthenticated, so that code would end reconnection on the first blip. A provider that
        * means "no session" throws a ConnectError with Code.Unauthenticated, which is kept.
        */
+      if (error instanceof ConnectError) {
+        // The provider chose this error and its message; retry decisions treat it like any other.
+        throw error;
+      }
       const wrapped = ConnectError.from(error, Code.Unknown);
       providerErrors.add(wrapped);
       throw wrapped;
