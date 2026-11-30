@@ -4,6 +4,7 @@ import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { RobotClient } from '../client';
+import type SessionManager from '../session-manager';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -1276,6 +1277,24 @@ describe('RobotClient', () => {
       expect(calls.at(-1)?.[2]?.accessToken).toBe('token-2');
     });
 
+    it('saves the new creds even when their token lookup fails', async () => {
+      const client = setupClientMocks();
+      await client.dial({ ...baseDialConfig, credentials: createProvider() });
+
+      const next = createProvider();
+      next.getAccessToken
+        .mockImplementationOnce(() => {
+          throw new Error('offline');
+        })
+        .mockReturnValueOnce('next-token');
+      await expect(client.connect({ creds: next })).rejects.toMatchObject({ code: Code.Unknown });
+
+      // A reconnect calls connect() with no options; it must use the creds that were just tried.
+      await client.connect();
+      expect(next.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2]?.accessToken).toBe('next-token');
+    });
+
     it('times out a hung provider on a connect() with no options', async () => {
       vi.useFakeTimers();
       try {
@@ -1348,6 +1367,18 @@ describe('RobotClient', () => {
       const { failed } = await dialAndDropWithProvider(provider);
 
       // First attempt's lookup failed; the retry got a token and dialed.
+      expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+    });
+
+    it('keeps reconnecting when a plain provider error mentions "invalid"', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
+        throw new Error('invalid_grant');
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
       expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
       expect(failed).toHaveLength(0);
     });
@@ -1447,6 +1478,45 @@ describe('RobotClient', () => {
           .mocked(rpcModule.dialWebRTC)
           .mock.calls.some(([, , opts]) => opts?.accessToken === 'first-token'),
       ).toBe(true);
+    });
+
+    it('keeps its own session setting when a dial supersedes the lookup', async () => {
+      const client = setupClientMocks();
+      let releaseToken: ((token: string) => void) | undefined;
+      const slowProvider = {
+        type: 'access-token-provider' as const,
+        getAccessToken: async () =>
+          new Promise<string>((resolve) => {
+            releaseToken = resolve;
+          }),
+      };
+
+      const first = client.dial({
+        host: 'first.viam.cloud',
+        signalingAddress: 'https://first-signaling.viam.com',
+        credentials: slowProvider,
+        disableSessions: true,
+        noReconnect: true,
+      });
+      await vi.waitFor(() => {
+        expect(releaseToken).toBeDefined();
+      });
+
+      // Turns sessions back on while the first connect awaits its token.
+      const second = client.dial({
+        host: 'second.viam.cloud',
+        signalingAddress: 'https://second-signaling.viam.com',
+        credentials: createProvider(),
+        noReconnect: true,
+      });
+      releaseToken!('first-token');
+      await Promise.allSettled([first, second]);
+
+      // The first connect started with sessions disabled, so its robot client skips the session transport.
+      const { sessionManager } = client as unknown as { sessionManager: SessionManager };
+      const sessionUnary = vi.spyOn(sessionManager.transport, 'unary');
+      await client.resourceNames();
+      expect(sessionUnary).not.toHaveBeenCalled();
     });
 
     it('sends a fresh token on every call of a direct gRPC connection', async () => {

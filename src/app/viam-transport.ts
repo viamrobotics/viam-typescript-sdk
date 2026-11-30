@@ -25,6 +25,11 @@ export interface AccessToken {
  * when the token is short-lived: the client calls `getAccessToken` before every request, so a token
  * the caller refreshes after the client was created is still the one sent.
  *
+ * Because it runs on every request, and concurrent requests call it concurrently, `getAccessToken`
+ * should be cheap: return a cached token, refresh only when it is near expiry, and share one
+ * pending refresh among concurrent callers. A provider that makes a refresh request on every call
+ * sends one per RPC.
+ *
  * If `getAccessToken` throws a `ConnectError`, the request fails with that error and its code. Any
  * other thrown error fails the request as `Code.Unknown`, which a robot client treats as a
  * temporary failure and keeps reconnecting through. To report that there is no valid session and

@@ -11,6 +11,7 @@ import { backOff, type IBackOffOptions } from 'exponential-backoff';
 import { UuidTool } from 'uuid-tool';
 import {
   AccessTokenProviderTransport,
+  isAccessTokenProviderError,
   resolveAccessToken,
 } from '../app/access-token-provider-transport';
 import { isCredential, type AccessTokenProvider, type Credentials } from '../app/viam-transport';
@@ -244,6 +245,14 @@ const isRetryableError = (error: unknown): boolean => {
     ].includes(error.code)
   ) {
     return false;
+  }
+
+  /*
+   * A provider's message is its own (e.g. "invalid_grant" from a failed refresh), so the message
+   * checks below don't apply; the provider says stop by throwing Code.Unauthenticated.
+   */
+  if (isAccessTokenProviderError(error)) {
+    return true;
   }
 
   if (error instanceof Error) {
@@ -1018,6 +1027,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     const serviceHost = this.serviceHost;
     const webrtcHost = this.webrtcOptions.host;
     const signalingAddress = this.webrtcOptions.signalingAddress || serviceHost;
+    const sessionsDisabled = this.sessionOptions.disabled;
 
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
@@ -1037,9 +1047,15 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
      * Only reset session if credentials have changed or if explicitly required;
      * otherwise our session and authentication context will no longer match.
      */
-    if (!creds || creds !== this.savedCreds || this.sessionOptions.disabled) {
+    if (!creds || creds !== this.savedCreds || sessionsDisabled) {
       this.sessionManager.reset();
     }
+
+    /*
+     * Save creds before anything that can fail (the provider's token lookup): the old connection is
+     * already closed, so a later reconnect must use these creds, not the previous dial's.
+     */
+    this.savedCreds = creds;
 
     try {
       writeDebugLog('dial_started', {
@@ -1106,9 +1122,6 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       if (priority !== undefined && opts.webrtcOptions) {
         opts.webrtcOptions.additionalSdpFields = { 'x-priority': priority };
       }
-
-      // Save creds
-      this.savedCreds = creds;
 
       if (webrtcEnabled) {
         // This should not have to be checked but tsc can't tell the difference...
@@ -1193,7 +1206,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         await this.gRPCConnectionManager.start();
       }
 
-      const clientTransport = this.sessionOptions.disabled
+      const clientTransport = sessionsDisabled
         ? this.transport
         : this.sessionManager.transport;
 
