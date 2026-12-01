@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { ConnectError, createRouterTransport } from '@connectrpc/connect';
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { GetOperationsResponse } from '../../gen/robot/v1/robot_pb';
@@ -64,6 +64,74 @@ describe('GRPCConnectionManager', () => {
     // Act & Assert
     await expect(connectionManager.start()).rejects.toThrow('not connected');
     expect(heartbeat).not.toHaveBeenCalled();
+  });
+
+  const hangingTransport = () =>
+    createRouterTransport(({ service }) => {
+      service(RobotService, {
+        getOperations: async () =>
+          new Promise<GetOperationsResponse>(() => {
+            // never settles
+          }),
+      });
+    });
+
+  it('times out a connection check that never settles', async () => {
+    vi.useFakeTimers();
+    const connectionManager = setupConnectionManager(hangingTransport());
+
+    const outcome = connectionManager.start(1000).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(outcome).resolves.toMatchObject({ code: Code.DeadlineExceeded });
+    expect(connectionManager.connecting).toBe(undefined);
+  });
+
+  it('keeps no deadline on the connection check when the timeout is 0', async () => {
+    vi.useFakeTimers();
+    const connectionManager = setupConnectionManager(hangingTransport());
+
+    let settled = false;
+    connectionManager.start(0).then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(settled).toBe(false);
+  });
+
+  it('treats a heartbeat that never settles as a disconnect', async () => {
+    vi.useFakeTimers();
+    const getOperations = vi
+      .fn<() => GetOperationsResponse | Promise<GetOperationsResponse>>()
+      .mockReturnValueOnce(new GetOperationsResponse())
+      .mockImplementation(
+        async () =>
+          new Promise<GetOperationsResponse>(() => {
+            // never settles
+          }),
+      );
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, { getOperations });
+    });
+    const onDisconnect = vi.fn();
+    const connectionManager = new GRPCConnectionManager(() => transport, onDisconnect, 1000);
+
+    await connectionManager.start();
+    // The heartbeat's first call starts right away and hangs.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(onDisconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(onDisconnect).toHaveBeenCalledOnce();
   });
 
   it('should successfully detect connection and then disconnect', async () => {
