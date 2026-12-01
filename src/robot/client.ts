@@ -214,6 +214,22 @@ interface DialAbortSignal {
   abort: boolean;
 }
 
+/** What a connect dials: the fields a dial() writes, plus the creds it connects with. */
+interface ConnectTarget {
+  webrtcEnabled: boolean;
+  serviceHost: string;
+  webrtcHost: string;
+  signalingAddress: string;
+  creds: Credentials | AccessTokenProvider | undefined;
+}
+
+const isSameTarget = (a: ConnectTarget, b: ConnectTarget): boolean =>
+  a.webrtcEnabled === b.webrtcEnabled &&
+  a.serviceHost === b.serviceHost &&
+  a.webrtcHost === b.webrtcHost &&
+  a.signalingAddress === b.signalingAddress &&
+  a.creds === b.creds;
+
 export const isDialWebRTCConf = (value: DialConf): value is DialWebRTCConf => {
   const conf = value as DialWebRTCConf;
 
@@ -350,6 +366,9 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   private currentDialAbortSignal: DialAbortSignal | undefined;
 
   private savedCreds: Credentials | AccessTokenProvider | undefined;
+
+  /** The target of the last connect that succeeded; undefined while a connect is in progress. */
+  private connectedTarget: ConnectTarget | undefined;
 
   private closed: boolean;
 
@@ -726,12 +745,15 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     this.sessionOptions.disabled = conf.disableSessions ?? false;
 
-    await this.connect({
-      priority: conf.priority,
-      dialTimeoutMs: conf.dialTimeoutMs ?? DIAL_TIMEOUT,
-      creds: conf.credentials,
-      extraHeaders: conf.extraHeaders,
-    });
+    await this.connectInternal(
+      {
+        priority: conf.priority,
+        dialTimeoutMs: conf.dialTimeoutMs ?? DIAL_TIMEOUT,
+        creds: conf.credentials,
+        extraHeaders: conf.extraHeaders,
+      },
+      abortSignal,
+    );
 
     return this;
   }
@@ -767,12 +789,14 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     this.sessionOptions.disabled = conf.disableSessions ?? false;
 
-    await this.connect({
-      creds: conf.credentials,
-
-      dialTimeoutMs: conf.dialTimeoutMs ?? DIAL_TIMEOUT,
-      extraHeaders: conf.extraHeaders,
-    });
+    await this.connectInternal(
+      {
+        creds: conf.credentials,
+        dialTimeoutMs: conf.dialTimeoutMs ?? DIAL_TIMEOUT,
+        extraHeaders: conf.extraHeaders,
+      },
+      abortSignal,
+    );
 
     return this;
   }
@@ -821,12 +845,13 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   private createBackOffOpts(
-    { abort: internalAbort }: DialAbortSignal,
-    { abort: userAbort }: DialAbortSignal,
+    internalAbortSignal: DialAbortSignal,
+    userAbortSignal: DialAbortSignal,
   ): Partial<IBackOffOptions> {
     return {
       retry: (error, attemptNumber): boolean => {
-        const aborted = internalAbort || userAbort;
+        // Read the flags now: dial() and disconnect() set them after these options are created.
+        const aborted = internalAbortSignal.abort || userAbortSignal.abort;
         if (aborted) {
           throw new Error(DIAL_ABORTED_ERROR_MESSAGE);
         }
@@ -987,6 +1012,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
 
     this.sessionManager.reset();
+    this.connectedTarget = undefined;
     this.closed = true;
     this.emit(MachineConnectionEvent.DISCONNECTED, {});
   }
@@ -995,38 +1021,73 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     return this.peerConn?.iceConnectionState === 'connected';
   }
 
+  public async connect(options: ConnectOptions = {}): Promise<void> {
+    return this.connectInternal(options);
+  }
+
+  /**
+   * @param abortSignal - Set by dial() and disconnect() when the dial that started this connect is
+   *   replaced or cancelled. Undefined for a reconnect or a public connect() call.
+   */
   // TODO(RSDK-7672): refactor due to cognitive complexity
-  public async connect({
-    creds = this.savedCreds,
-    priority,
-    dialTimeoutMs,
-    extraHeaders,
-  }: ConnectOptions = {}): Promise<void> {
+  private async connectInternal(
+    { creds: credsOption, priority, dialTimeoutMs, extraHeaders }: ConnectOptions = {},
+    abortSignal?: DialAbortSignal,
+  ): Promise<void> {
     if (!this.isReconnecting) {
       this.emit(MachineConnectionEvent.CONNECTING, {});
     }
     this.closed = false;
 
-    if (this.connecting) {
-      // This lint is clearly wrong due to how the event loop works such that after an await, the condition may no longer be true.
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-      while (this.connecting !== undefined) {
-        await this.connecting;
+    const throwIfAborted = (): void => {
+      if (abortSignal?.abort === true) {
+        throw new Error(DIAL_ABORTED_ERROR_MESSAGE);
       }
+    };
+
+    let waited = false;
+    if (!abortSignal && this.dialing) {
+      /*
+       * A dial in progress owns the connection. A reconnect started meanwhile (closing the old data
+       * channel sets one off) or a connect() call defers to it rather than racing it: it could pair
+       * the dial's new target with the previous dial's creds.
+       */
+      waited = true;
+      await this.dialing.catch(() => undefined);
+    }
+    // This lint is clearly wrong due to how the event loop works such that after an await, the condition may no longer be true.
+     
+    while (this.connecting !== undefined) {
+      waited = true;
+      await this.connecting;
+    }
+    throwIfAborted();
+
+    /*
+     * Read the dial target now, after waiting and before any further await. A dial() made while this
+     * connect is awaiting (e.g. the access token lookup) overwrites these fields; this connect keeps
+     * dialing the target it started with, and stops at its next abort check.
+     */
+    const creds = credsOption ?? this.savedCreds;
+    const target: ConnectTarget = {
+      webrtcEnabled: this.webrtcOptions.enabled,
+      serviceHost: this.serviceHost,
+      webrtcHost: this.webrtcOptions.host,
+      signalingAddress: this.webrtcOptions.signalingAddress || this.serviceHost,
+      creds,
+    };
+
+    /*
+     * The connect we waited on may have been for another target (a dial this one replaced) or may
+     * have failed. Only when it connected to this same target is there nothing left to do.
+     */
+    if (waited && this.connectedTarget && isSameTarget(this.connectedTarget, target)) {
       return;
     }
 
+    const { webrtcEnabled, serviceHost, webrtcHost, signalingAddress } = target;
     const connectionId = UuidTool.newUuid();
-
-    /*
-     * Read the dial target now, before any await. A dial() made while this connect is awaiting
-     * (e.g. the access token lookup) overwrites these fields, and this connect must not send the
-     * token it got for these creds to that other host.
-     */
-    const webrtcEnabled = this.webrtcOptions.enabled;
-    const serviceHost = this.serviceHost;
-    const webrtcHost = this.webrtcOptions.host;
-    const signalingAddress = this.webrtcOptions.signalingAddress || serviceHost;
+    this.connectedTarget = undefined;
 
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
@@ -1113,6 +1174,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
           const timeoutMs = opts.dialTimeoutMs;
           const started = Date.now();
           const accessToken = await resolveAccessToken(creds, undefined, timeoutMs);
+          throwIfAborted();
           if (webrtcEnabled) {
             opts.accessToken = accessToken;
           }
@@ -1142,6 +1204,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
           opts,
           serviceHost !== '' && signalingAddress !== serviceHost,
         );
+        if (abortSignal?.abort === true) {
+          // Replaced while dialing: drop this connection before any listener can react to it.
+          webRTCConn.dataChannel.close();
+          webRTCConn.peerConnection.close();
+          throwIfAborted();
+        }
 
         this.peerConn = webRTCConn.peerConnection;
         this.dataChannel = webRTCConn.dataChannel;
@@ -1204,6 +1272,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       } else {
         this.connectionId = connectionId;
         const directTransport = await dialDirect(serviceHost, opts);
+        throwIfAborted();
         this.transport = wrapTransportWithDebugLogging(
           creds?.type === 'access-token-provider'
             ? new AccessTokenProviderTransport(directTransport, creds)
@@ -1211,6 +1280,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
           connectionId,
         );
         await this.gRPCConnectionManager.start();
+        throwIfAborted();
       }
 
       const clientTransport = this.sessionOptions.disabled
@@ -1218,6 +1288,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         : this.sessionManager.transport;
 
       this.robotServiceClient = createClient(RobotService, clientTransport);
+      this.connectedTarget = target;
 
       writeDebugLog('dial_success', {
         connectionId,
@@ -1235,7 +1306,9 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         host: serviceHost,
         error: error instanceof Error ? error.message : String(error),
       });
-      if (!this.isReconnecting) {
+      // A replaced dial isn't a disconnect: the dial that replaced it is connecting.
+      const aborted = error instanceof Error && error.message === DIAL_ABORTED_ERROR_MESSAGE;
+      if (!this.isReconnecting && !aborted) {
         this.emit(MachineConnectionEvent.DISCONNECTED, {});
       }
       throw error;
