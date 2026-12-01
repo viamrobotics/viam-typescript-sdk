@@ -57,7 +57,12 @@ export const resolveAccessToken = async (
         // The provider chose this error and its message; retry decisions treat it like any other.
         throw error;
       }
-      const wrapped = ConnectError.from(error, Code.Unknown);
+      /*
+       * Not ConnectError.from: it maps any error named "AbortError" (e.g. the provider's own aborted
+       * refresh fetch) to Code.Canceled, which RobotClient never retries, and drops the cause.
+       */
+      const message = error instanceof Error ? error.message : String(error);
+      const wrapped = new ConnectError(message, Code.Unknown, undefined, undefined, error);
       providerErrors.add(wrapped);
       throw wrapped;
     }

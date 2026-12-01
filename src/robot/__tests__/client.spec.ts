@@ -1372,6 +1372,18 @@ describe('RobotClient', () => {
       expect(failed).toHaveLength(0);
     });
 
+    it("keeps reconnecting when the provider's own refresh was aborted", async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+    });
+
     it('keeps reconnecting when a plain provider error mentions "invalid"', async () => {
       const provider = createProvider();
       provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
