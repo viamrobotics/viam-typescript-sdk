@@ -20,6 +20,7 @@ import { createGrpcWebTransport } from '@connectrpc/connect-web';
 import { isCredential, type Credentials } from '../app/viam-transport';
 import { isDebugLogEnabled, writeDebugLog } from '../debug';
 import { SignalingExchange } from './signaling-exchange';
+import { cloneHeaders } from './headers';
 import { UuidTool } from 'uuid-tool';
 
 export interface DialOptions {
@@ -479,27 +480,8 @@ export class AuthenticatedTransport implements Transport {
   };
 }
 
-export const cloneHeaders = (headers: HeadersInit | undefined): Headers => {
-  const cloned = new Headers();
-  if (headers !== undefined) {
-    if (Array.isArray(headers)) {
-      for (const [key, value] of headers) {
-        cloned.append(key, value);
-      }
-    } else if ('forEach' in headers) {
-      if (typeof headers.forEach === 'function') {
-        headers.forEach((value, key) => {
-          cloned.append(key, value);
-        });
-      }
-    } else {
-      for (const [key, value] of Object.entries<string>(headers)) {
-        cloned.append(key, value);
-      }
-    }
-  }
-  return cloned;
-};
+// Lives in ./headers so modules that rpc/dial depends on can use it; re-exported for callers.
+export { cloneHeaders };
 
 export interface WebRTCConnection {
   transport: Transport;

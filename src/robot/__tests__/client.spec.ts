@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 
+import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { RobotClient } from '../client';
+import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
 import { setDebugLogWriter, type DebugLogEntry } from '../../debug';
@@ -1246,6 +1249,351 @@ describe('RobotClient', () => {
         .filter((entry) => entry.event === 'ice_disconnected');
       expect(disconnectedEntries).toHaveLength(1);
       expect(disconnectedEntries[0]!.connectionId).toBeDefined();
+    });
+  });
+
+  describe('access token provider', () => {
+    const createProvider = () => {
+      let count = 0;
+      return {
+        type: 'access-token-provider' as const,
+        getAccessToken: vi.fn((): string | Promise<string> => {
+          count += 1;
+          return `token-${count}`;
+        }),
+      };
+    };
+
+    it('asks the provider for a fresh signaling token on every WebRTC dial', async () => {
+      const client = setupClientMocks();
+      const provider = createProvider();
+
+      await client.dial({ ...baseDialConfig, credentials: provider });
+      await client.connect();
+
+      const calls = vi.mocked(rpcModule.dialWebRTC).mock.calls;
+      expect(calls.at(-2)?.[2]?.accessToken).toBe('token-1');
+      expect(calls.at(-1)?.[2]?.accessToken).toBe('token-2');
+    });
+
+    it('saves the new creds even when their token lookup fails', async () => {
+      const client = setupClientMocks();
+      await client.dial({ ...baseDialConfig, credentials: createProvider() });
+
+      const next = createProvider();
+      next.getAccessToken
+        .mockImplementationOnce(() => {
+          throw new Error('offline');
+        })
+        .mockReturnValueOnce('next-token');
+      await expect(client.connect({ creds: next })).rejects.toMatchObject({ code: Code.Unknown });
+
+      // A reconnect calls connect() with no options; it must use the creds that were just tried.
+      await client.connect();
+      expect(next.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2]?.accessToken).toBe(
+        'next-token',
+      );
+    });
+
+    it('times out a hung provider on a connect() with no options', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = setupClientMocks();
+        const provider = createProvider();
+        await client.dial({ ...baseDialConfig, credentials: provider });
+
+        // A reconnect calls connect() with no dialTimeoutMs; the lookup must still be bounded.
+        provider.getAccessToken.mockImplementation(
+          async () =>
+            new Promise<string>(() => {
+              // never settles
+            }),
+        );
+        const outcome = client.connect().then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        await vi.advanceTimersByTimeAsync(DIAL_TIMEOUT);
+        await expect(outcome).resolves.toMatchObject({ code: Code.DeadlineExceeded });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    const dialAndDropWithProvider = async (provider: ReturnType<typeof createProvider>) => {
+      vi.useFakeTimers();
+      let closeHandler: ((event: Event) => void) | undefined;
+      const dataChannel = createMockDataChannel(
+        vi.fn(),
+        vi.fn((event: string, handler: (event: unknown) => void) => {
+          if (event === 'close') {
+            closeHandler = handler;
+          }
+        }),
+        vi.fn(),
+        'open',
+      );
+      vi.mocked(rpcModule.dialWebRTC).mockResolvedValue({
+        transport: createMockRobotServiceTransport(),
+        peerConnection: createMockPeerConnection(),
+        dataChannel,
+      });
+
+      const client = new RobotClient();
+      await client.dial({
+        ...baseDialConfig,
+        credentials: provider,
+        noReconnect: false,
+        reconnectMaxAttempts: 3,
+      });
+      vi.mocked(rpcModule.dialWebRTC).mockClear();
+
+      const failed: unknown[] = [];
+      client.on(MachineConnectionEvent.RECONNECTION_FAILED, (event) => failed.push(event));
+
+      expect(closeHandler).toBeDefined();
+      closeHandler!(new Event('close'));
+      await vi.runAllTimersAsync();
+
+      return { failed };
+    };
+
+    it('keeps reconnecting when the provider throws a plain error', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
+        throw new TypeError('Failed to fetch');
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      // First attempt's lookup failed; the retry got a token and dialed.
+      expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+    });
+
+    it("keeps reconnecting when the provider's own refresh was aborted", async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+    });
+
+    it('keeps reconnecting when a plain provider error mentions "invalid"', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementationOnce(() => {
+        throw new Error('invalid_grant');
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveLength(0);
+    });
+
+    it('applies the usual retry checks to a ConnectError the provider throws', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementation(() => {
+        throw new ConnectError('invalid client configuration', Code.Unknown);
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).not.toHaveBeenCalled();
+      expect(provider.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(failed).toHaveLength(1);
+    });
+
+    it('stops reconnecting when the provider throws an Unauthenticated ConnectError', async () => {
+      const provider = createProvider();
+      provider.getAccessToken.mockReturnValueOnce('initial-token').mockImplementation(() => {
+        throw new ConnectError('session ended', Code.Unauthenticated);
+      });
+
+      const { failed } = await dialAndDropWithProvider(provider);
+
+      expect(vi.mocked(rpcModule.dialWebRTC)).not.toHaveBeenCalled();
+      expect(provider.getAccessToken).toHaveBeenCalledTimes(2);
+      expect(failed).toHaveLength(1);
+    });
+
+    it('gives signaling only the dial time the token lookup left', async () => {
+      vi.useFakeTimers();
+      const client = setupClientMocks();
+      const provider = createProvider();
+      provider.getAccessToken.mockImplementation(
+        async () =>
+          new Promise<string>((resolve) => {
+            setTimeout(() => {
+              resolve('slow-token');
+            }, 300);
+          }),
+      );
+
+      const dialing = client.dial({
+        ...baseDialConfig,
+        credentials: provider,
+        noReconnect: true,
+        dialTimeoutMs: TEST_DIAL_TIMEOUT_MS,
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      await dialing;
+
+      const opts = vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2];
+      expect(opts?.accessToken).toBe('slow-token');
+      expect(opts?.dialTimeoutMs).toBe(TEST_DIAL_TIMEOUT_MS - 300);
+    });
+
+    it('keeps a disabled dial timeout disabled after the token lookup', async () => {
+      const client = setupClientMocks();
+
+      await client.dial({
+        ...baseDialConfig,
+        credentials: createProvider(),
+        noReconnect: true,
+        dialTimeoutMs: 0,
+      });
+
+      expect(vi.mocked(rpcModule.dialWebRTC).mock.calls.at(-1)?.[2]?.dialTimeoutMs).toBe(0);
+    });
+
+    it('sends a token only to the host it was fetched for when a dial supersedes the lookup', async () => {
+      const client = setupClientMocks();
+      let releaseToken: ((token: string) => void) | undefined;
+      const slowProvider = {
+        type: 'access-token-provider' as const,
+        getAccessToken: async () =>
+          new Promise<string>((resolve) => {
+            releaseToken = resolve;
+          }),
+      };
+
+      const first = client.dial({
+        host: 'first.viam.cloud',
+        signalingAddress: 'https://first-signaling.viam.com',
+        credentials: slowProvider,
+        noReconnect: true,
+      });
+      await vi.waitFor(() => {
+        expect(releaseToken).toBeDefined();
+      });
+
+      // Overwrites the client's host fields while the first connect awaits its token.
+      const second = client.dial({
+        host: 'second.viam.cloud',
+        signalingAddress: 'https://second-signaling.viam.com',
+        credentials: createProvider(),
+        noReconnect: true,
+      });
+      releaseToken!('first-token');
+      await Promise.allSettled([first, second]);
+
+      for (const [signalingAddress, host, opts] of vi.mocked(rpcModule.dialWebRTC).mock.calls) {
+        if (opts?.accessToken === 'first-token') {
+          expect(signalingAddress).toBe('https://first-signaling.viam.com');
+          expect(host).toBe('first.viam.cloud');
+        }
+      }
+      expect(
+        vi
+          .mocked(rpcModule.dialWebRTC)
+          .mock.calls.some(([, , opts]) => opts?.accessToken === 'first-token'),
+      ).toBe(true);
+    });
+
+    it('times out a hung provider on a direct gRPC dial', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = new RobotClient();
+        const provider = createProvider();
+        provider.getAccessToken.mockImplementation(
+          async () =>
+            new Promise<string>(() => {
+              // never settles
+            }),
+        );
+
+        const outcome = client
+          .dial({
+            host: TEST_LOCAL_HOST,
+            noReconnect: true,
+            credentials: provider,
+            dialTimeoutMs: TEST_DIAL_TIMEOUT_MS,
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+        await vi.advanceTimersByTimeAsync(TEST_DIAL_TIMEOUT_MS);
+
+        const error = await outcome;
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).cause).toEqual([
+          expect.objectContaining({ code: Code.DeadlineExceeded }),
+        ]);
+        expect(vi.mocked(rpcModule.dialDirect)).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops a caller's authorization header so the provider's token wins", async () => {
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(createMockRobotServiceTransport());
+      const client = new RobotClient();
+
+      await client.dial({
+        host: TEST_LOCAL_HOST,
+        noReconnect: true,
+        credentials: createProvider(),
+        extraHeaders: { authorization: 'Bearer stale', 'x-extra': 'kept' },
+      });
+
+      // A direct transport applies extraHeaders after per-call headers, so this one would win.
+      const headers = new Headers(
+        vi.mocked(rpcModule.dialDirect).mock.calls.at(-1)?.[1]?.extraHeaders,
+      );
+      expect(headers.get('authorization')).toBeNull();
+      expect(headers.get('x-extra')).toBe('kept');
+      await client.disconnect();
+    });
+
+    it('sends a fresh token on every call of a direct gRPC connection', async () => {
+      const seen: (string | null)[] = [];
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, {
+            getOperations: () => ({ operations: [] }),
+            resourceNames: (_request, context) => {
+              seen.push(context.requestHeader.get('authorization'));
+              return { resources: [] };
+            },
+          });
+        }),
+      );
+      const client = new RobotClient();
+      const provider = createProvider();
+
+      await client.dial({
+        host: TEST_LOCAL_HOST,
+        noReconnect: true,
+        disableSessions: true,
+        credentials: provider,
+      });
+      await client.resourceNames();
+      await client.resourceNames();
+
+      // The dial itself must not bake a fixed token into the transport.
+      expect(vi.mocked(rpcModule.dialDirect).mock.calls.at(-1)?.[1]?.accessToken).toBeUndefined();
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatch(/^Bearer token-\d+$/u);
+      expect(seen[1]).toMatch(/^Bearer token-\d+$/u);
+      expect(seen[1]).not.toBe(seen[0]);
+      await client.disconnect();
     });
   });
 });

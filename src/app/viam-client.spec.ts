@@ -152,6 +152,22 @@ describe('ViamClient', () => {
       );
     });
 
+    it('passes an access token provider to the robot client so reconnects get fresh tokens', async () => {
+      const provider = {
+        type: 'access-token-provider' as const,
+        getAccessToken: vi.fn(() => 'providedToken'),
+      };
+      options = { credentials: provider };
+      const client = await subject();
+      await client.connectToMachine({ host: 'test.machine.host' });
+
+      expect(createRobotClient).toHaveBeenLastCalledWith(
+        expect.objectContaining({ host: 'test.machine.host', credentials: provider }),
+      );
+      // The robot client asks for tokens itself, at each dial.
+      expect(provider.getAccessToken).not.toHaveBeenCalled();
+    });
+
     it('errors if no address could be found', async () => {
       options = { credentials: testCredential };
       const client = await subject();
