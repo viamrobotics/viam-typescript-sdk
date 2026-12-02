@@ -9,7 +9,12 @@ import {
 } from '@connectrpc/connect';
 import { backOff, type IBackOffOptions } from 'exponential-backoff';
 import { UuidTool } from 'uuid-tool';
-import { isCredential, type Credentials } from '../app/viam-transport';
+import {
+  AccessTokenProviderTransport,
+  isAccessTokenProviderError,
+  resolveAccessToken,
+} from '../app/access-token-provider-transport';
+import { isCredential, type AccessTokenProvider, type Credentials } from '../app/viam-transport';
 import { assertExists } from '../assert';
 import { DIAL_TIMEOUT } from '../constants';
 import { writeDebugLog } from '../debug';
@@ -71,7 +76,7 @@ interface ICEServer {
 /** Options required to dial a robot via WebRTC. */
 export interface DialWebRTCConf {
   host: string;
-  credentials?: Credentials;
+  credentials?: Credentials | AccessTokenProvider;
   disableSessions?: boolean;
   noReconnect?: boolean;
   /** @default 10. */
@@ -139,7 +144,7 @@ export interface DialWebRTCConf {
 /** Options required to dial a robot via gRPC. */
 export interface DialDirectConf {
   host: string;
-  credentials?: Credentials;
+  credentials?: Credentials | AccessTokenProvider;
   disableSessions?: boolean;
   noReconnect?: boolean;
   reconnectMaxAttempts?: number;
@@ -194,7 +199,7 @@ interface SessionOptions {
 }
 
 export interface ConnectOptions {
-  creds?: Credentials;
+  creds?: Credentials | AccessTokenProvider;
   priority?: number;
 
   /**
@@ -240,6 +245,14 @@ const isRetryableError = (error: unknown): boolean => {
     ].includes(error.code)
   ) {
     return false;
+  }
+
+  /*
+   * A provider's message is its own (e.g. "invalid_grant" from a failed refresh), so the message
+   * checks below don't apply; the provider says stop by throwing Code.Unauthenticated.
+   */
+  if (isAccessTokenProviderError(error)) {
+    return true;
   }
 
   if (error instanceof Error) {
@@ -336,7 +349,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private currentDialAbortSignal: DialAbortSignal | undefined;
 
-  private savedCreds: Credentials | undefined;
+  private savedCreds: Credentials | AccessTokenProvider | undefined;
 
   private closed: boolean;
 
@@ -1005,6 +1018,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     const connectionId = UuidTool.newUuid();
 
+    /*
+     * Read the dial target now, before any await. A dial() made while this connect is awaiting
+     * (e.g. the access token lookup) overwrites these fields, and this connect must not send the
+     * token it got for these creds to that other host.
+     */
+    const webrtcEnabled = this.webrtcOptions.enabled;
+    const serviceHost = this.serviceHost;
+    const webrtcHost = this.webrtcOptions.host;
+    const signalingAddress = this.webrtcOptions.signalingAddress || serviceHost;
+
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
     });
@@ -1027,11 +1050,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       this.sessionManager.reset();
     }
 
+    /*
+     * Save creds before anything that can fail (the provider's token lookup): the old connection is
+     * already closed, so a later reconnect must use these creds, not the previous dial's.
+     */
+    this.savedCreds = creds;
+
     try {
       writeDebugLog('dial_started', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
         attempt: this.currentRetryAttempt,
       });
 
@@ -1068,6 +1097,29 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       if (creds) {
         if (isCredential(creds)) {
           opts.credentials = creds;
+        } else if (creds.type === 'access-token-provider') {
+          /*
+           * The provider's token must win. A direct transport applies extraHeaders after per-call
+           * headers, so a caller's authorization header would replace the provider's on every call.
+           */
+          mergedHeaders.delete('authorization');
+          /*
+           * Ask for a token now, bounded by the dial's deadline. WebRTC signaling authenticates once
+           * per dial with it. A direct connection asks the provider on every call instead (see the
+           * wrapping below), but its first call has no deadline, so this lookup is what keeps a
+           * stuck provider from hanging the dial; its token is not used.
+           */
+          // opts.dialTimeoutMs, not dialTimeoutMs: a reconnect calls connect() with no options.
+          const timeoutMs = opts.dialTimeoutMs;
+          const started = Date.now();
+          const accessToken = await resolveAccessToken(creds, undefined, timeoutMs);
+          if (webrtcEnabled) {
+            opts.accessToken = accessToken;
+          }
+          // The lookup spends part of the dial's deadline; give the rest of the dial only what's left.
+          if (timeoutMs !== undefined && timeoutMs > 0) {
+            opts.dialTimeoutMs = Math.max(1, timeoutMs - (Date.now() - started));
+          }
         } else {
           opts.accessToken = creds.payload;
         }
@@ -1078,21 +1130,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         opts.webrtcOptions.additionalSdpFields = { 'x-priority': priority };
       }
 
-      // Save creds
-      this.savedCreds = creds;
-
-      if (this.webrtcOptions.enabled) {
+      if (webrtcEnabled) {
         // This should not have to be checked but tsc can't tell the difference...
         if (opts.webrtcOptions) {
           opts.webrtcOptions.signalingCredentials = opts.credentials;
         }
 
-        const signalingAddress = this.webrtcOptions.signalingAddress || this.serviceHost;
         const webRTCConn = await dialWebRTC(
           signalingAddress,
-          this.webrtcOptions.host,
+          webrtcHost,
           opts,
-          this.serviceHost !== '' && signalingAddress !== this.serviceHost,
+          serviceHost !== '' && signalingAddress !== serviceHost,
         );
 
         this.peerConn = webRTCConn.peerConnection;
@@ -1155,8 +1203,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         this.peerConn.addEventListener('track', this.onTrack);
       } else {
         this.connectionId = connectionId;
+        const directTransport = await dialDirect(serviceHost, opts);
         this.transport = wrapTransportWithDebugLogging(
-          await dialDirect(this.serviceHost, opts),
+          creds?.type === 'access-token-provider'
+            ? new AccessTokenProviderTransport(directTransport, creds)
+            : directTransport,
           connectionId,
         );
         await this.gRPCConnectionManager.start();
@@ -1170,8 +1221,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
       writeDebugLog('dial_success', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
       });
       this.emit(MachineConnectionEvent.CONNECTED, {});
     } catch (error) {
@@ -1180,8 +1231,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       // TODO(ethanlook): clean this up
       writeDebugLog('dial_failed', {
         connectionId,
-        method: this.webrtcOptions.enabled ? 'webrtc' : 'grpc',
-        host: this.serviceHost,
+        method: webrtcEnabled ? 'webrtc' : 'grpc',
+        host: serviceHost,
         error: error instanceof Error ? error.message : String(error),
       });
       if (!this.isReconnecting) {
