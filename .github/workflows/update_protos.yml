@@ -313,6 +313,7 @@ jobs:
             - Ensure all imports are updated to include new Request/Response types.
             - Follow the established patterns in the repository.
             - Update `src/main.ts` if new public types or clients are added.
+            - Do NOT create scratch, helper, or temporary files inside the repository. If you need one, put it under `/tmp/` instead.
 
             ## Verification
             Run `npm run typecheck` and `npm run lint` and fix any errors you introduced. Then verify that:
@@ -326,6 +327,12 @@ jobs:
         run: |
           git add src/components/ src/services/ src/app/ src/robot/ src/main.ts
           git diff --cached --quiet || git commit -m "[WORKFLOW] Update TypeScript wrappers from ${{ github.event.client_payload.repo_name }}, commit: ${{ github.event.client_payload.sha }}"
+
+      # Remove any untracked files left behind by the Claude step (e.g. scratch
+      # scripts) so they don't break linting or get swept into the formatting
+      # commit. Gitignored paths like src/gen/ and node_modules/ are preserved.
+      - name: Remove stray untracked files
+        run: git clean -fd
 
       - name: Format
         run: make format
