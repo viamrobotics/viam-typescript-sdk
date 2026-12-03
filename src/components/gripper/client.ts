@@ -3,11 +3,14 @@ import type { CallOptions, Client } from '@connectrpc/connect';
 import { GripperService } from '../../gen/component/gripper/v1/gripper_connect';
 import {
   GetCurrentInputsRequest,
+  GetPercentOpenRequest,
+  GetPropertiesRequest,
   GoToInputsRequest,
   GrabRequest,
   IsHoldingSomethingRequest,
   IsMovingRequest,
   OpenRequest,
+  SetPercentOpenRequest,
   StopRequest,
 } from '../../gen/component/gripper/v1/gripper_pb';
 import type { RobotClient } from '../../robot';
@@ -97,6 +100,41 @@ export class GripperClient implements Gripper {
 
     const resp = await this.client.isHoldingSomething(request, callOptions);
     return resp.isHoldingSomething;
+  }
+
+  async setPercentOpen(percentOpen: number, extra = {}, callOptions = this.callOptions) {
+    const request = new SetPercentOpenRequest({
+      name: this.name,
+      percentOpen,
+      extra: Struct.fromJson(extra),
+    });
+
+    this.options.requestLogger?.(request);
+
+    await this.client.setPercentOpen(request, callOptions);
+  }
+
+  async getPercentOpen(extra = {}, callOptions = this.callOptions) {
+    const request = new GetPercentOpenRequest({
+      name: this.name,
+      extra: Struct.fromJson(extra),
+    });
+
+    this.options.requestLogger?.(request);
+
+    const resp = await this.client.getPercentOpen(request, callOptions);
+    return resp.percentOpen;
+  }
+
+  async getProperties(extra = {}, callOptions = this.callOptions) {
+    const request = new GetPropertiesRequest({
+      name: this.name,
+      extra: Struct.fromJson(extra),
+    });
+
+    this.options.requestLogger?.(request);
+
+    return this.client.getProperties(request, callOptions);
   }
 
   async getCurrentInputs(extra = {}, callOptions = this.callOptions) {
