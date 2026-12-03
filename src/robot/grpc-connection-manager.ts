@@ -28,7 +28,11 @@ export default class GRPCConnectionManager {
     let worker: Worker | undefined;
     const doHeartbeat = async () => {
       try {
-        await this.client.getOperations({});
+        /*
+         * Bounded so a call that never settles (a silent network drop, or an access token provider
+         * that hangs) counts as a lost connection instead of stalling the heartbeat for good.
+         */
+        await this.client.getOperations({}, { timeoutMs: this.heartbeatIntervalMs });
       } catch {
         this.onDisconnect();
         return;
@@ -56,14 +60,22 @@ export default class GRPCConnectionManager {
     doHeartbeat().catch(console.error); // eslint-disable-line no-console
   }
 
-  public async start() {
+  /**
+   * Checks the connection with one call, then starts the heartbeat.
+   *
+   * @param timeoutMs - Deadline for that call. Undefined or 0 means no deadline.
+   */
+  public async start(timeoutMs?: number) {
     if (this.connecting) {
       await this.connecting;
     }
 
     this.connecting = new Promise<void>((resolve, reject) => {
       (async () => {
-        await this.client.getOperations({});
+        await this.client.getOperations(
+          {},
+          { timeoutMs: timeoutMs !== undefined && timeoutMs > 0 ? timeoutMs : undefined },
+        );
       })()
         .then(resolve)
         .catch(reject)
