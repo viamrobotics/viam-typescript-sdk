@@ -1,6 +1,6 @@
 import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
-import type { Geometry, KinematicModel } from '../../gen/common/v1/common_pb';
+import type { Geometry, KinematicModel, Mesh } from '../../gen/common/v1/common_pb';
 import type { GetKinematicsOptions, GetKinematicsResult } from '../../utils';
 
 /** Represents a physical gantry that exists in three-dimensional space. */
@@ -21,6 +21,18 @@ export interface Gantry extends Resource {
    * API](https://docs.viam.com/reference/apis/components/gantry/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const gantry = new VIAM.GantryClient(machine, 'my_gantry');
+   * const models = await gantry.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Get the kinematics information associated with the gantry.

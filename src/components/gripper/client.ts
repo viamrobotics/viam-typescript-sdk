@@ -14,6 +14,7 @@ import type { RobotClient } from '../../robot';
 import type { Options } from '../../types';
 import {
   doCommandFromClient,
+  get3DModelsFromClient,
   getKinematicModelFromClient,
   getStatusFromClient,
   type GetKinematicsOptions,
@@ -46,6 +47,15 @@ export class GripperClient implements Gripper {
 
     const response = await this.client.getGeometries(request, callOptions);
     return response.geometries;
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
   }
 
   async getKinematicModel(

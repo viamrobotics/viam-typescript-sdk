@@ -13,6 +13,7 @@ import type { RobotClient } from '../../robot';
 import type { Options } from '../../types';
 import {
   doCommandFromClient,
+  get3DModelsFromClient,
   getKinematicModelFromClient,
   getKinematicsFromClient,
   getGeometriesFromClient,
@@ -42,6 +43,15 @@ export class GantryClient implements Gantry {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,

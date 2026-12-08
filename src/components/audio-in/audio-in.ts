@@ -1,5 +1,5 @@
 import type { Resource, Struct } from '../../types';
-import type { AudioInfo, Geometry } from '../../gen/common/v1/common_pb';
+import type { AudioInfo, Geometry, Mesh } from '../../gen/common/v1/common_pb';
 import type { AudioProperties } from '../../audio-common';
 
 export interface AudioChunk {
@@ -25,6 +25,18 @@ export interface AudioIn extends Resource {
    * ```
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const audioIn = new VIAM.AudioInClient(machine, 'my_audio_in');
+   * const models = await audioIn.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Stream audio from the device.

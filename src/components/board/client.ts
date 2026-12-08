@@ -17,7 +17,12 @@ import {
   StreamTicksRequest,
   WriteAnalogRequest,
 } from '../../gen/component/board/v1/board_pb';
-import { doCommandFromClient, getGeometriesFromClient, getStatusFromClient } from '../../utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getGeometriesFromClient,
+  getStatusFromClient,
+} from '../../utils';
 import { type Board, type PowerMode, type Tick } from './board';
 
 /**
@@ -40,6 +45,15 @@ export class BoardClient implements Board {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,

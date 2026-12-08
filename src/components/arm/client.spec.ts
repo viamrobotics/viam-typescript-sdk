@@ -16,6 +16,8 @@ import {
   type GetKinematicsRequest,
   GetKinematicsResponse,
   JointType,
+  Get3DModelsResponse,
+  Mesh,
 } from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { ArmClient } from './client';
@@ -31,6 +33,8 @@ let capturedGetManualModeRequest: GetManualModeRequest | undefined;
 let capturedGetPropertiesRequest: GetPropertiesRequest | undefined;
 let capturedGetKinematicsRequest: GetKinematicsRequest | undefined;
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('ArmClient tests', () => {
   beforeEach(() => {
     capturedSetManualModeRequest = undefined;
@@ -40,6 +44,9 @@ describe('ArmClient tests', () => {
 
     const mockTransport = createRouterTransport(({ service }) => {
       service(ArmService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         getProperties: (request) => {
           capturedGetPropertiesRequest = request;
           return new GetPropertiesResponse({
@@ -122,5 +129,9 @@ describe('ArmClient tests', () => {
   it('getManualMode', async () => {
     await expect(arm.getManualMode()).resolves.toBe(testManualMode);
     expect(capturedGetManualModeRequest?.name).toBe('test-arm');
+  });
+
+  it('get3DModels', async () => {
+    await expect(arm.get3DModels()).resolves.toEqual(testModels);
   });
 });

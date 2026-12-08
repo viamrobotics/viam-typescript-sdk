@@ -5,7 +5,7 @@ import { CameraService } from '../../gen/component/camera/v1/camera_connect';
 import { GetImagesRequest, GetPointCloudRequest } from '../../gen/component/camera/v1/camera_pb';
 import type { RobotClient } from '../../robot';
 import type { Options } from '../../types';
-import { doCommandFromClient, getStatusFromClient } from '../../utils';
+import { doCommandFromClient, get3DModelsFromClient, getStatusFromClient } from '../../utils';
 import type { Camera, MimeType, ResponseMetadata } from './camera';
 import { GetGeometriesRequest } from '../../gen/common/v1/common_pb';
 
@@ -36,6 +36,15 @@ export class CameraClient implements Camera {
 
     const response = await this.client.getGeometries(request, callOptions);
     return response.geometries;
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
   }
 
   async getImages(filterSourceNames: string[] = [], extra = {}, callOptions = this.callOptions) {

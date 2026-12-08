@@ -1,6 +1,6 @@
 import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
-import type { Geometry, KinematicModel } from '../../gen/common/v1/common_pb';
+import type { Geometry, KinematicModel, Mesh } from '../../gen/common/v1/common_pb';
 import type { GetKinematicsOptions } from '../../utils';
 
 /** Represents a physical robotic gripper. */
@@ -22,6 +22,18 @@ export interface Gripper extends Resource {
    * API](https://docs.viam.com/reference/apis/components/gripper/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const gripper = new VIAM.GripperClient(machine, 'my_gripper');
+   * const models = await gripper.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Get the typed kinematic model of the gripper. Link translations are in mm, revolute limits in

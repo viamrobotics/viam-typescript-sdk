@@ -8,7 +8,12 @@ import {
 } from '../../gen/component/encoder/v1/encoder_pb';
 import type { RobotClient } from '../../robot';
 import type { Options } from '../../types';
-import { doCommandFromClient, getGeometriesFromClient, getStatusFromClient } from '../../utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getGeometriesFromClient,
+  getStatusFromClient,
+} from '../../utils';
 import { EncoderPositionType, type Encoder } from './encoder';
 
 /**
@@ -31,6 +36,15 @@ export class EncoderClient implements Encoder {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,

@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   type DoCommandRequest,
   DoCommandResponse,
+  type Get3DModelsRequest,
+  Get3DModelsResponse,
   type GetKinematicsRequest,
   GetKinematicsResponse,
   type GetStatusRequest,
@@ -12,9 +14,11 @@ import {
   JointType,
   KinematicModel,
   KinematicsFileFormat,
+  Mesh,
 } from './gen/common/v1/common_pb';
 import {
   doCommandFromClient,
+  get3DModelsFromClient,
   getKinematicModelFromClient,
   getKinematicsFromClient,
   getStatusFromClient,
@@ -74,6 +78,40 @@ describe('doCommandFromClient', () => {
     const [loggedRequest] = requestLogger.mock.calls[0] as [DoCommandRequest];
     expect(loggedRequest.name).toBe('test');
     expect(loggedRequest.command?.toJson()).toStrictEqual({ foo: 'bar' });
+  });
+});
+
+describe('get3DModelsFromClient', () => {
+  it('returns the models and forwards name and extra', async () => {
+    const models = {
+      base_link: new Mesh({ contentType: 'model/stl', mesh: encode('solid base') }),
+    };
+    const get3DModelsMethod = vi.fn().mockResolvedValue(new Get3DModelsResponse({ models }));
+    const callOptions = { timeoutMs: 1000 };
+
+    const result = await get3DModelsFromClient(
+      get3DModelsMethod,
+      'test',
+      Struct.fromJson({ foo: 'bar' }),
+      callOptions,
+    );
+
+    expect(result).toStrictEqual(models);
+    const [request, options] = get3DModelsMethod.mock.calls[0] as [
+      Get3DModelsRequest,
+      typeof callOptions,
+    ];
+    expect(request.name).toBe('test');
+    expect(request.extra?.toJson()).toStrictEqual({ foo: 'bar' });
+    expect(options).toBe(callOptions);
+  });
+
+  it('returns an empty record when the resource has no models', async () => {
+    const get3DModelsMethod = vi.fn().mockResolvedValue(new Get3DModelsResponse({}));
+
+    const result = await get3DModelsFromClient(get3DModelsMethod, 'test');
+
+    expect(result).toStrictEqual({});
   });
 });
 

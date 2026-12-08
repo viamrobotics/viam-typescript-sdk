@@ -17,6 +17,8 @@ import {
   type GetKinematicsRequest,
   GetKinematicsResponse,
   JointType,
+  Get3DModelsResponse,
+  Mesh,
 } from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { GripperClient } from './client';
@@ -28,12 +30,17 @@ const testIsHoldingSomething = true;
 const testCurrentInputs = [0.5, 1];
 let kinematicsRequest: GetKinematicsRequest | undefined;
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('GripperClient tests', () => {
   beforeEach(() => {
     kinematicsRequest = undefined;
 
     const mockTransport = createRouterTransport(({ service }) => {
       service(GripperService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         open: () => {
           return new OpenResponse();
         },
@@ -123,5 +130,9 @@ describe('GripperClient tests', () => {
 
   it('goToInputs', async () => {
     await expect(gripper.goToInputs([0.5, 1])).resolves.toBeUndefined();
+  });
+
+  it('get3DModels', async () => {
+    await expect(gripper.get3DModels()).resolves.toEqual(testModels);
   });
 });
