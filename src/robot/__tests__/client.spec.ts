@@ -1506,9 +1506,24 @@ describe('RobotClient', () => {
       ).toBe(true);
     });
 
+    it('asks the provider for no token before a direct gRPC dial', async () => {
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(createMockRobotServiceTransport());
+      const client = new RobotClient();
+      const provider = createProvider();
+
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, credentials: provider });
+
+      // No lookup before the dial whose token is thrown away: the first call is the connection check's.
+      const [dialOrder] = vi.mocked(rpcModule.dialDirect).mock.invocationCallOrder;
+      const [firstLookupOrder] = provider.getAccessToken.mock.invocationCallOrder;
+      expect(firstLookupOrder).toBeGreaterThan(dialOrder!);
+      await client.disconnect();
+    });
+
     it('times out a hung provider on a direct gRPC dial', async () => {
       vi.useFakeTimers();
       try {
+        vi.mocked(rpcModule.dialDirect).mockResolvedValue(createMockRobotServiceTransport());
         const client = new RobotClient();
         const provider = createProvider();
         provider.getAccessToken.mockImplementation(
@@ -1536,7 +1551,8 @@ describe('RobotClient', () => {
         expect((error as Error).cause).toEqual([
           expect.objectContaining({ code: Code.DeadlineExceeded }),
         ]);
-        expect(vi.mocked(rpcModule.dialDirect)).not.toHaveBeenCalled();
+        // The connection check's token lookup is what timed out.
+        expect(vi.mocked(rpcModule.dialDirect)).toHaveBeenCalledOnce();
       } finally {
         vi.useRealTimers();
       }
