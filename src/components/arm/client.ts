@@ -17,13 +17,15 @@ import type { RobotClient } from '../../robot';
 import type { Options, Pose } from '../../types';
 import {
   doCommandFromClient,
+  get3DModelsFromClient,
+  getKinematicModelFromClient,
   getKinematicsFromClient,
   getGeometriesFromClient,
   getStatusFromClient,
 } from '../../utils';
 import type { Arm } from './arm';
-import { Get3DModelsRequest, type Mesh } from '../../gen/common/v1/common_pb';
-import type { GetKinematicsResult } from '../../utils';
+import type { KinematicModel, Mesh } from '../../gen/common/v1/common_pb';
+import type { GetKinematicsOptions, GetKinematicsResult } from '../../utils';
 
 /**
  * A gRPC-web client for the Arm component.
@@ -67,6 +69,20 @@ export class ArmClient implements Arm {
     );
   }
 
+  async getKinematicModel(
+    options: GetKinematicsOptions = {},
+    extra = {},
+    callOptions = this.callOptions,
+  ): Promise<KinematicModel> {
+    return getKinematicModelFromClient(
+      this.client.getKinematics,
+      this.name,
+      options,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
   async getKinematics(extra = {}, callOptions = this.callOptions): Promise<GetKinematicsResult> {
     return getKinematicsFromClient(
       this.client.getKinematics,
@@ -77,13 +93,12 @@ export class ArmClient implements Arm {
   }
 
   async get3DModels(extra = {}, callOptions = this.callOptions): Promise<Record<string, Mesh>> {
-    const request = new Get3DModelsRequest({
-      name: this.name,
-      extra: Struct.fromJson(extra),
-    });
-
-    const response = await this.client.get3DModels(request, callOptions);
-    return response.models;
+    return get3DModelsFromClient(
+      this.client.get3DModels,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
   }
 
   async moveToPosition(pose: Pose, extra = {}, callOptions = this.callOptions) {

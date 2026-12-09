@@ -5,12 +5,24 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   type DoCommandRequest,
   DoCommandResponse,
+  type Get3DModelsRequest,
+  Get3DModelsResponse,
+  type GetKinematicsRequest,
   GetKinematicsResponse,
   type GetStatusRequest,
   GetStatusResponse,
+  JointType,
+  KinematicModel,
   KinematicsFileFormat,
+  Mesh,
 } from './gen/common/v1/common_pb';
-import { doCommandFromClient, getKinematicsFromClient, getStatusFromClient } from './utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getKinematicModelFromClient,
+  getKinematicsFromClient,
+  getStatusFromClient,
+} from './utils';
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
@@ -66,6 +78,40 @@ describe('doCommandFromClient', () => {
     const [loggedRequest] = requestLogger.mock.calls[0] as [DoCommandRequest];
     expect(loggedRequest.name).toBe('test');
     expect(loggedRequest.command?.toJson()).toStrictEqual({ foo: 'bar' });
+  });
+});
+
+describe('get3DModelsFromClient', () => {
+  it('returns the models and forwards name and extra', async () => {
+    const models = {
+      base_link: new Mesh({ contentType: 'model/stl', mesh: encode('solid base') }),
+    };
+    const get3DModelsMethod = vi.fn().mockResolvedValue(new Get3DModelsResponse({ models }));
+    const callOptions = { timeoutMs: 1000 };
+
+    const result = await get3DModelsFromClient(
+      get3DModelsMethod,
+      'test',
+      Struct.fromJson({ foo: 'bar' }),
+      callOptions,
+    );
+
+    expect(result).toStrictEqual(models);
+    const [request, options] = get3DModelsMethod.mock.calls[0] as [
+      Get3DModelsRequest,
+      typeof callOptions,
+    ];
+    expect(request.name).toBe('test');
+    expect(request.extra?.toJson()).toStrictEqual({ foo: 'bar' });
+    expect(options).toBe(callOptions);
+  });
+
+  it('returns an empty record when the resource has no models', async () => {
+    const get3DModelsMethod = vi.fn().mockResolvedValue(new Get3DModelsResponse({}));
+
+    const result = await get3DModelsFromClient(get3DModelsMethod, 'test');
+
+    expect(result).toStrictEqual({});
   });
 });
 
@@ -201,5 +247,79 @@ describe('getKinematicsFromClient', () => {
       joints: [],
       links: [],
     });
+  });
+});
+
+describe('getKinematicModelFromClient', () => {
+  const typedModel = new KinematicModel({
+    name: 'test',
+    links: [{ id: 'base', pose: { translation: { x: 0, y: 0, z: 100 } } }],
+    joints: [
+      {
+        id: 'j0',
+        parent: 'base',
+        type: JointType.REVOLUTE,
+        axis: { x: 0, y: 0, z: 1 },
+        limits: { min: -90, max: 90, maxVelocity: 180, maxAcceleration: 360 },
+      },
+    ],
+  });
+
+  it('returns the typed model with velocity and acceleration limits', async () => {
+    const getKinematicsMethod = vi
+      .fn()
+      .mockResolvedValue(new GetKinematicsResponse({ model: typedModel }));
+
+    const model = await getKinematicModelFromClient(getKinematicsMethod, 'test');
+
+    expect(model.joints[0]?.limits).toMatchObject({
+      min: -90,
+      max: 90,
+      maxVelocity: 180,
+      maxAcceleration: 360,
+    });
+  });
+
+  it('sends no include flags by default and the ones it is given', async () => {
+    const getKinematicsMethod = vi
+      .fn()
+      .mockResolvedValue(new GetKinematicsResponse({ model: typedModel }));
+
+    await getKinematicModelFromClient(getKinematicsMethod, 'test');
+    await getKinematicModelFromClient(getKinematicsMethod, 'test', { includeVisualMeshes: true });
+
+    const [[first], [second]] = getKinematicsMethod.mock.calls as [
+      [GetKinematicsRequest],
+      [GetKinematicsRequest],
+    ];
+    expect(first.includeCollisionMeshes).toBe(false);
+    expect(first.includeVisualMeshes).toBe(false);
+    expect(second.includeCollisionMeshes).toBe(false);
+    expect(second.includeVisualMeshes).toBe(true);
+  });
+
+  it('throws when the server sends only the deprecated bytes', async () => {
+    const getKinematicsMethod = vi.fn().mockResolvedValue(
+      new GetKinematicsResponse({
+        format: KinematicsFileFormat.SVA,
+        kinematicsData: encode('{}'),
+      }),
+    );
+
+    await expect(getKinematicModelFromClient(getKinematicsMethod, 'test')).rejects.toThrow(
+      'test did not return a kinematic model',
+    );
+  });
+
+  it('throws on a model with no links or joints', async () => {
+    const getKinematicsMethod = vi
+      .fn()
+      .mockResolvedValue(
+        new GetKinematicsResponse({ model: new KinematicModel({ name: 'test' }) }),
+      );
+
+    await expect(getKinematicModelFromClient(getKinematicsMethod, 'test')).rejects.toThrow(
+      'test did not return a kinematic model',
+    );
   });
 });

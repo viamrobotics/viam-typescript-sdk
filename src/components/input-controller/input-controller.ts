@@ -1,7 +1,7 @@
 import type { PlainMessage, Struct } from '@bufbuild/protobuf';
 import * as pb from '../../gen/component/inputcontroller/v1/input_controller_pb';
 import type { Resource } from '../../types';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export type InputControllerEvent = PlainMessage<pb.Event>;
 export const { Event: InputControllerEvent } = pb;
@@ -22,6 +22,18 @@ export interface InputController extends Resource {
    * API](https://docs.viam.com/reference/apis/components/input-controller/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const controller = new VIAM.InputControllerClient(machine, 'my_controller');
+   * const models = await controller.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Returns a list of events representing the last event on each control.

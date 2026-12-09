@@ -19,6 +19,13 @@ import {
   SetPercentOpenResponse,
   StopResponse,
 } from '../../gen/component/gripper/v1/gripper_pb';
+import {
+  type GetKinematicsRequest,
+  GetKinematicsResponse,
+  JointType,
+  Get3DModelsResponse,
+  Mesh,
+} from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { GripperClient } from './client';
 vi.mock('../../robot');
@@ -34,14 +41,22 @@ let capturedSetPercentOpenRequest: SetPercentOpenRequest | undefined;
 let capturedGetPercentOpenRequest: GetPercentOpenRequest | undefined;
 let capturedGetPropertiesRequest: GetPropertiesRequest | undefined;
 
+let kinematicsRequest: GetKinematicsRequest | undefined;
+
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('GripperClient tests', () => {
   beforeEach(() => {
     capturedSetPercentOpenRequest = undefined;
     capturedGetPercentOpenRequest = undefined;
     capturedGetPropertiesRequest = undefined;
+    kinematicsRequest = undefined;
 
     const mockTransport = createRouterTransport(({ service }) => {
       service(GripperService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         open: () => {
           return new OpenResponse();
         },
@@ -79,6 +94,21 @@ describe('GripperClient tests', () => {
             percentOpenSupported: testPercentOpenSupported,
           });
         },
+        getKinematics: (request) => {
+          kinematicsRequest = request;
+          return new GetKinematicsResponse({
+            model: {
+              name: request.name,
+              joints: [
+                {
+                  id: 'finger',
+                  type: JointType.PRISMATIC,
+                  limits: { min: 0, max: 80, maxVelocity: 100 },
+                },
+              ],
+            },
+          });
+        },
       });
     });
 
@@ -91,6 +121,17 @@ describe('GripperClient tests', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('getKinematicModel', async () => {
+    const model = await gripper.getKinematicModel({ includeCollisionMeshes: true });
+
+    expect(kinematicsRequest?.name).toBe('test-gripper');
+    expect(kinematicsRequest?.includeCollisionMeshes).toBe(true);
+    expect(kinematicsRequest?.includeVisualMeshes).toBe(false);
+
+    expect(model.name).toBe('test-gripper');
+    expect(model.joints[0]?.limits?.maxVelocity).toBe(100);
   });
 
   it('open', async () => {
@@ -139,5 +180,9 @@ describe('GripperClient tests', () => {
       }),
     );
     expect(capturedGetPropertiesRequest?.name).toBe('test-gripper');
+  });
+
+  it('get3DModels', async () => {
+    await expect(gripper.get3DModels()).resolves.toEqual(testModels);
   });
 });

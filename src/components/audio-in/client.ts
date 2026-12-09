@@ -7,7 +7,12 @@ import { AudioInService } from '../../gen/component/audioin/v1/audioin_connect';
 import { GetAudioRequest } from '../../gen/component/audioin/v1/audioin_pb';
 import { GetPropertiesRequest } from '../../gen/common/v1/common_pb';
 import { type AudioIn, type AudioChunk } from './audio-in';
-import { doCommandFromClient, getGeometriesFromClient, getStatusFromClient } from '../../utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getGeometriesFromClient,
+  getStatusFromClient,
+} from '../../utils';
 
 /*
  * A gRPC-web client for the AudioIn component.
@@ -29,6 +34,15 @@ export class AudioInClient implements AudioIn {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,

@@ -2,7 +2,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type StreamTicksResponse } from '../../gen/component/board/v1/board_pb';
-import { Geometry, GetGeometriesResponse } from '../../gen/common/v1/common_pb';
+import {
+  Geometry,
+  GetGeometriesResponse,
+  Get3DModelsResponse,
+  Mesh,
+} from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { AnalogValue, type Tick } from './board';
 import { BoardClient } from './client';
@@ -31,10 +36,15 @@ const testGeometries = [new Geometry({ label: 'test-geometry' })];
 
 let testTickStream: WritableIterable<PartialMessage<StreamTicksResponse>>;
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('BoardClient tests', () => {
   beforeEach(() => {
     const mockTransport = createRouterTransport(({ service }) => {
       service(BoardService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         readAnalogReader: () => {
           return testAnalogValue;
         },
@@ -98,5 +108,9 @@ describe('BoardClient tests', () => {
       expect(tick2!.high).toBe(false);
       expect(tick2!.time).toEqual(2000);
     });
+  });
+
+  it('get3DModels', async () => {
+    await expect(board.get3DModels()).resolves.toEqual(testModels);
   });
 });
