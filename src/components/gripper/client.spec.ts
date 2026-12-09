@@ -6,11 +6,17 @@ import { createClient, createRouterTransport } from '@connectrpc/connect';
 import { GripperService } from '../../gen/component/gripper/v1/gripper_connect';
 import {
   GetCurrentInputsResponse,
+  type GetPercentOpenRequest,
+  GetPercentOpenResponse,
+  type GetPropertiesRequest,
+  GetPropertiesResponse,
   GoToInputsResponse,
   GrabResponse,
   IsHoldingSomethingResponse,
   IsMovingResponse,
   OpenResponse,
+  type SetPercentOpenRequest,
+  SetPercentOpenResponse,
   StopResponse,
 } from '../../gen/component/gripper/v1/gripper_pb';
 import {
@@ -28,12 +34,22 @@ let gripper: GripperClient;
 const testIsMoving = true;
 const testIsHoldingSomething = true;
 const testCurrentInputs = [0.5, 1];
+const testPercentOpen = 0.25;
+const testPercentOpenSupported = true;
+
+let capturedSetPercentOpenRequest: SetPercentOpenRequest | undefined;
+let capturedGetPercentOpenRequest: GetPercentOpenRequest | undefined;
+let capturedGetPropertiesRequest: GetPropertiesRequest | undefined;
+
 let kinematicsRequest: GetKinematicsRequest | undefined;
 
 const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
 
 describe('GripperClient tests', () => {
   beforeEach(() => {
+    capturedSetPercentOpenRequest = undefined;
+    capturedGetPercentOpenRequest = undefined;
+    capturedGetPropertiesRequest = undefined;
     kinematicsRequest = undefined;
 
     const mockTransport = createRouterTransport(({ service }) => {
@@ -63,6 +79,20 @@ describe('GripperClient tests', () => {
         },
         goToInputs: () => {
           return new GoToInputsResponse();
+        },
+        setPercentOpen: (request) => {
+          capturedSetPercentOpenRequest = request;
+          return new SetPercentOpenResponse();
+        },
+        getPercentOpen: (request) => {
+          capturedGetPercentOpenRequest = request;
+          return new GetPercentOpenResponse({ percentOpen: testPercentOpen });
+        },
+        getProperties: (request) => {
+          capturedGetPropertiesRequest = request;
+          return new GetPropertiesResponse({
+            percentOpenSupported: testPercentOpenSupported,
+          });
         },
         getKinematics: (request) => {
           kinematicsRequest = request;
@@ -130,6 +160,26 @@ describe('GripperClient tests', () => {
 
   it('goToInputs', async () => {
     await expect(gripper.goToInputs([0.5, 1])).resolves.toBeUndefined();
+  });
+
+  it('setPercentOpen', async () => {
+    await expect(gripper.setPercentOpen(0.75)).resolves.toBeUndefined();
+    expect(capturedSetPercentOpenRequest?.name).toBe('test-gripper');
+    expect(capturedSetPercentOpenRequest?.percentOpen).toBe(0.75);
+  });
+
+  it('getPercentOpen', async () => {
+    await expect(gripper.getPercentOpen()).resolves.toBe(testPercentOpen);
+    expect(capturedGetPercentOpenRequest?.name).toBe('test-gripper');
+  });
+
+  it('getProperties', async () => {
+    await expect(gripper.getProperties()).resolves.toStrictEqual(
+      new GetPropertiesResponse({
+        percentOpenSupported: testPercentOpenSupported,
+      }),
+    );
+    expect(capturedGetPropertiesRequest?.name).toBe('test-gripper');
   });
 
   it('get3DModels', async () => {

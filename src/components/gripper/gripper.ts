@@ -1,7 +1,12 @@
 import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
 import type { Geometry, KinematicModel, Mesh } from '../../gen/common/v1/common_pb';
+import * as gripperApi from '../../gen/component/gripper/v1/gripper_pb';
 import type { GetKinematicsOptions } from '../../utils';
+
+export type GripperProperties = gripperApi.GetPropertiesResponse;
+
+export const { GetPropertiesResponse: GripperProperties } = gripperApi;
 
 /** Represents a physical robotic gripper. */
 export interface Gripper extends Resource {
@@ -149,6 +154,67 @@ export interface Gripper extends Resource {
    * API](https://docs.viam.com/reference/apis/components/gripper/#isholdingsomething).
    */
   isHoldingSomething: (extra?: Struct) => Promise<boolean>;
+
+  /**
+   * Move the gripper to a normalized opening and block until the move finishes. The scale runs from
+   * 0.0, fully closed (where `grab` goes), to 1.0, fully open (where `open` goes). NaN, infinite
+   * and out-of-range values are rejected with an InvalidArgument error. Grippers that do not
+   * support percent open fall back to `grab` or `open` on the server.
+   *
+   * @example
+   *
+   * ```ts
+   * const gripper = new VIAM.GripperClient(machine, 'my_gripper');
+   *
+   * // Open the gripper halfway
+   * await gripper.setPercentOpen(0.5);
+   * ```
+   *
+   * For more information, see [Gripper
+   * API](https://docs.viam.com/reference/apis/components/gripper/#setpercentopen).
+   *
+   * @param percentOpen - The opening to move to, from 0.0 (fully closed) to 1.0 (fully open).
+   */
+  setPercentOpen: (percentOpen: number, extra?: Struct) => Promise<void>;
+
+  /**
+   * Get the measured opening of the gripper on the same scale as `setPercentOpen`: 0.0 is fully
+   * closed and 1.0 is fully open. Returns an Unimplemented error if the gripper does not support
+   * percent open.
+   *
+   * @example
+   *
+   * ```ts
+   * const gripper = new VIAM.GripperClient(machine, 'my_gripper');
+   *
+   * // Get how far open the gripper is
+   * const percentOpen = await gripper.getPercentOpen();
+   * console.log('Gripper percent open:', percentOpen);
+   * ```
+   *
+   * For more information, see [Gripper
+   * API](https://docs.viam.com/reference/apis/components/gripper/#getpercentopen).
+   */
+  getPercentOpen: (extra?: Struct) => Promise<number>;
+
+  /**
+   * Get the properties of the gripper, including whether it supports `setPercentOpen` and
+   * `getPercentOpen`.
+   *
+   * @example
+   *
+   * ```ts
+   * const gripper = new VIAM.GripperClient(machine, 'my_gripper');
+   *
+   * // Check if the gripper supports percent open
+   * const properties = await gripper.getProperties();
+   * console.log('Percent open supported:', properties.percentOpenSupported);
+   * ```
+   *
+   * For more information, see [Gripper
+   * API](https://docs.viam.com/reference/apis/components/gripper/#getproperties).
+   */
+  getProperties: (extra?: Struct) => Promise<GripperProperties>;
 
   /**
    * Get the current input values of the gripper.
