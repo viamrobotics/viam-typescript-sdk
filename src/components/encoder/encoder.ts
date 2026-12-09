@@ -2,7 +2,7 @@ import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
 
 import * as encoderApi from '../../gen/component/encoder/v1/encoder_pb';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export type EncoderProperties = encoderApi.GetPropertiesResponse;
 export type EncoderPositionType = encoderApi.PositionType;
@@ -26,6 +26,18 @@ export interface Encoder extends Resource {
    * API](https://docs.viam.com/reference/apis/components/encoder/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const encoder = new VIAM.EncoderClient(machine, 'my_encoder');
+   * const models = await encoder.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Set the current position of the encoder as the new zero position.

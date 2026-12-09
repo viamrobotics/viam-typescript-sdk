@@ -2,7 +2,7 @@ import type { Duration, Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
 
 import * as boardApi from '../../gen/component/board/v1/board_pb';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export type AnalogValue = boardApi.ReadAnalogReaderResponse;
 export type PowerMode = boardApi.PowerMode;
@@ -34,6 +34,18 @@ export interface Board extends Resource {
    * API](https://docs.viam.com/reference/apis/components/board/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const board = new VIAM.BoardClient(machine, 'my_board');
+   * const models = await board.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Get the high/low state of the given pin.

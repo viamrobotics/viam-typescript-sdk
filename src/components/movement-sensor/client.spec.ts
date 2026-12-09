@@ -8,6 +8,8 @@ import {
   Geometry,
   GetGeometriesResponse,
   GetReadingsResponse,
+  Get3DModelsResponse,
+  Mesh,
 } from '../../gen/common/v1/common_pb';
 import { MovementSensorService } from '../../gen/component/movementsensor/v1/movementsensor_connect';
 import { RobotClient } from '../../robot';
@@ -17,10 +19,15 @@ let sensor: MovementSensorClient;
 
 const testGeometries = [new Geometry({ label: 'test-geometry' })];
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('MovementSensorClient tests', () => {
   beforeEach(() => {
     const mockTransport = createRouterTransport(({ service }) => {
       service(MovementSensorService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         getReadings: () => {
           return new GetReadingsResponse({
             readings: {
@@ -53,5 +60,9 @@ describe('MovementSensorClient tests', () => {
 
   it('get geometries', async () => {
     await expect(sensor.getGeometries()).resolves.toEqual(testGeometries);
+  });
+
+  it('get3DModels', async () => {
+    await expect(sensor.get3DModels()).resolves.toEqual(testModels);
   });
 });

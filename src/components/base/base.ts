@@ -1,7 +1,7 @@
 import type { Resource, Struct, Vector3 } from '../../types';
 
 import * as baseApi from '../../gen/component/base/v1/base_pb';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export type BaseProperties = baseApi.GetPropertiesResponse;
 
@@ -24,6 +24,18 @@ export interface Base extends Resource {
    * API](https://docs.viam.com/reference/apis/components/base/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const base = new VIAM.BaseClient(machine, 'my_base');
+   * const models = await base.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Move a base in a straight line by a given distance at a given speed. This method blocks until

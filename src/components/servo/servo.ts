@@ -1,6 +1,6 @@
 import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 /** Represents a physical servo. */
 export interface Servo extends Resource {
@@ -18,6 +18,18 @@ export interface Servo extends Resource {
    * API](https://docs.viam.com/reference/apis/components/servo/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const servo = new VIAM.ServoClient(machine, 'my_servo');
+   * const models = await servo.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Move the servo by a given angle in degrees.

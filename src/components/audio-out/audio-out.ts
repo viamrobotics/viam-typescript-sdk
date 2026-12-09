@@ -1,5 +1,5 @@
 import type { Resource, Struct } from '../../types';
-import type { AudioInfo, Geometry } from '../../gen/common/v1/common_pb';
+import type { AudioInfo, Geometry, Mesh } from '../../gen/common/v1/common_pb';
 import type { AudioProperties } from '../../audio-common';
 
 /** Represents a device that outputs audio. */
@@ -15,6 +15,18 @@ export interface AudioOut extends Resource {
    * ```
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const audioOut = new VIAM.AudioOutClient(machine, 'my_audio_out');
+   * const models = await audioOut.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Play audio on the device.

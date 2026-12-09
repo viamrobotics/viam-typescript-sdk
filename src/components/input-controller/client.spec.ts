@@ -8,7 +8,12 @@ import {
   type TriggerEventRequest,
   TriggerEventResponse,
 } from '../../gen/component/inputcontroller/v1/input_controller_pb';
-import { Geometry, GetGeometriesResponse } from '../../gen/common/v1/common_pb';
+import {
+  Geometry,
+  GetGeometriesResponse,
+  Get3DModelsResponse,
+  Mesh,
+} from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { InputControllerClient } from './client';
 import { InputControllerEvent } from './input-controller';
@@ -27,11 +32,16 @@ const event = new InputControllerEvent({
 
 const testGeometries = [new Geometry({ label: 'test-geometry' })];
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('InputControllerClient Tests', () => {
   let capturedEvent: TriggerEventRequest;
   beforeEach(() => {
     const mockTransport = createRouterTransport(({ service }) => {
       service(InputControllerService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         getEvents: () => {
           return new GetEventsResponse({
             events: [event],
@@ -69,5 +79,9 @@ describe('InputControllerClient Tests', () => {
 
   it('gets geometries', async () => {
     await expect(inputController.getGeometries()).resolves.toEqual(testGeometries);
+  });
+
+  it('get3DModels', async () => {
+    await expect(inputController.get3DModels()).resolves.toEqual(testModels);
   });
 });

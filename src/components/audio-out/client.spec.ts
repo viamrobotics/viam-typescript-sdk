@@ -7,6 +7,8 @@ import {
   GetGeometriesResponse,
   type GetPropertiesRequest,
   GetPropertiesResponse,
+  Get3DModelsResponse,
+  Mesh,
 } from '../../gen/common/v1/common_pb';
 import { RobotClient } from '../../robot';
 import { AudioOutClient } from './client';
@@ -35,12 +37,17 @@ const testProperties = new GetPropertiesResponse({
 
 const testGeometries = [new Geometry({ label: 'test-geometry' })];
 
+const testModels = { 'test-mesh': new Mesh({ contentType: 'model/stl' }) };
+
 describe('AudioOutClient tests', () => {
   beforeEach(() => {
     capturedPlayStreamInit = undefined;
     capturedPlayStreamChunks = [];
     const mockTransport = createRouterTransport(({ service }) => {
       service(AudioOutService, {
+        get3DModels: () => {
+          return new Get3DModelsResponse({ models: testModels });
+        },
         play: () => {
           return {};
         },
@@ -153,5 +160,9 @@ describe('AudioOutClient tests', () => {
 
   it('get geometries', async () => {
     await expect(audioOut.getGeometries()).resolves.toEqual(testGeometries);
+  });
+
+  it('get3DModels', async () => {
+    await expect(audioOut.get3DModels()).resolves.toEqual(testModels);
   });
 });

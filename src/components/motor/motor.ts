@@ -1,6 +1,6 @@
 import type { Struct } from '@bufbuild/protobuf';
 import type { Resource } from '../../types';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export interface Properties {
   /** Whether a motor supports position reporting. */
@@ -23,6 +23,18 @@ export interface Motor extends Resource {
    * API](https://docs.viam.com/reference/apis/components/motor/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const motor = new VIAM.MotorClient(machine, 'my_motor');
+   * const models = await motor.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Set the percentage of the motor's total power that should be employed.

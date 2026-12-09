@@ -5,6 +5,8 @@ import type { Frame } from './gen/app/v1/robot_pb';
 import {
   DoCommandRequest,
   type DoCommandResponse,
+  Get3DModelsRequest,
+  type Get3DModelsResponse,
   type Geometry,
   GetGeometriesRequest,
   type GetGeometriesResponse,
@@ -250,6 +252,27 @@ export const getGeometriesFromClient = async function getGeometriesFromClient(
 
   const response = await getGeometriesMethod(request, callOptions);
   return response.geometries;
+};
+
+type get3DModels = (
+  request: PartialMessage<Get3DModelsRequest>,
+  options?: CallOptions,
+) => Promise<Get3DModelsResponse>;
+
+/** Get the 3D models of a resource using a resource client */
+export const get3DModelsFromClient = async function get3DModelsFromClient(
+  get3DModelsMethod: get3DModels,
+  name: string,
+  extra: Struct = Struct.fromJson({}),
+  callOptions: CallOptions = {},
+): Promise<Record<string, Mesh>> {
+  const request = new Get3DModelsRequest({
+    name,
+    extra,
+  });
+
+  const response = await get3DModelsMethod(request, callOptions);
+  return response.models;
 };
 
 type getStatus = (
