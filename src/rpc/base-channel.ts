@@ -68,9 +68,9 @@ export class BaseChannel {
     this.closed = true;
     this.closedReason = err;
     this.pReject?.(err);
+    this.resolveClosed?.(err);
     this.peerConn.close();
     this.dataChannel.close();
-    this.resolveClosed?.(err);
   }
 
   private onChannelOpen() {

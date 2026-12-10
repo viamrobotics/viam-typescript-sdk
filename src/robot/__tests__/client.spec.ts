@@ -1129,6 +1129,7 @@ describe('RobotClient', () => {
     };
 
     it('reconnects when the channel closes without a peer connection or data channel event', async () => {
+      vi.useFakeTimers();
       const first = setupClosableConnection();
       const second = setupClosableConnection();
       vi.mocked(rpcModule.dialWebRTC)
@@ -1140,12 +1141,24 @@ describe('RobotClient', () => {
       await client.dial(baseDialConfig);
 
       first.closeChannel();
+      await vi.advanceTimersByTimeAsync(TEST_TIMER_ADVANCE_MS);
 
-      await vi.waitFor(() => {
-        expect(client.peerConnection).toBe(second.connection.peerConnection);
-      });
+      expect(client.peerConnection).toBe(second.connection.peerConnection);
       expect(reconnecting).toHaveLength(1);
       expect(rpcModule.dialWebRTC).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the reason the channel closed with DISCONNECTED', async () => {
+      const closable = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC).mockReset().mockResolvedValueOnce(closable.connection);
+      const client = new RobotClient();
+      const disconnected = captureEvents(client, MachineConnectionEvent.DISCONNECTED);
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+
+      closable.closeChannel();
+      const reason = await closable.connection.whenClosed;
+
+      expect(disconnected).toEqual([{ error: reason }]);
     });
 
     it('reports DISCONNECTED once when the ICE state and the channel both report the loss', async () => {

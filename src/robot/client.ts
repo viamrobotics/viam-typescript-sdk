@@ -481,14 +481,15 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
   }
 
-  private onDisconnect(event?: Event): void {
-    if (this.noReconnect !== undefined && this.noReconnect) {
-      this.emit(MachineConnectionEvent.DISCONNECTED, event ?? {});
-      return;
-    }
+  /** @param cause The event that reported the loss, or the error that closed the channel. */
+  private onDisconnect(cause?: Event | Error): void {
+    const event = cause instanceof Error ? undefined : cause;
 
-    if (this.closed) {
-      this.emit(MachineConnectionEvent.DISCONNECTED, event ?? {});
+    if ((this.noReconnect !== undefined && this.noReconnect) || this.closed) {
+      this.emit(
+        MachineConnectionEvent.DISCONNECTED,
+        cause instanceof Error ? { error: cause } : (event ?? {}),
+      );
       return;
     }
 
@@ -1151,12 +1152,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         // the connection is still the current one, starts a reconnect or reports DISCONNECTED.
         const { peerConnection } = webRTCConn;
         let isLost = false;
-        const onConnectionLost = (event?: Event): void => {
+        const onConnectionLost = (cause?: Event | Error): void => {
           if (isLost || this.peerConn !== peerConnection) {
             return;
           }
           isLost = true;
-          this.onDisconnect(event);
+          this.onDisconnect(cause);
         };
 
         this.onICEConnectionStateChange = (): void => {
@@ -1192,8 +1193,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         // The channel closes the peer connection itself on a data channel error, and that close
         // fires neither listener above. Without this, every call fails with "connection closed"
         // while the client still reports CONNECTED and never reconnects.
-        void webRTCConn.whenClosed?.then(() => {
-          onConnectionLost();
+        void webRTCConn.whenClosed?.then((reason) => {
+          onConnectionLost(reason);
         });
 
         this.transport = wrapTransportWithDebugLogging(webRTCConn.transport, connectionId);

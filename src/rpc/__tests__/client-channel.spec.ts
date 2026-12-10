@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockDataChannel, createMockPeerConnection } from '../../__tests__/mocks/webrtc';
 import { ClientChannel } from '../client-channel';
@@ -47,7 +47,21 @@ const isSettled = async (promise: Promise<unknown>): Promise<boolean> => {
   return result !== pending;
 };
 
+/** Registers a stand-in for an open stream, since opening a real one needs a full RPC exchange. */
+const addOpenStream = (channel: ClientChannel) => {
+  const closeWithRecvError = vi.fn();
+  const { streams } = channel as unknown as {
+    streams: Map<string, { cs: { closeWithRecvError: () => void } }>;
+  };
+  streams.set(String(streams.size), { cs: { closeWithRecvError } });
+  return closeWithRecvError;
+};
+
 describe('ClientChannel whenClosed', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('stays pending while the channel is open', async () => {
     const { channel } = setupChannel();
 
@@ -84,6 +98,26 @@ describe('ClientChannel whenClosed', () => {
       await expect(channel.whenClosed).resolves.toBeInstanceOf(ConnectionClosedError);
     },
   );
+
+  it('fails open streams when a data channel error closes the channel', () => {
+    const { channel, fireDataChannel } = setupChannel();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const closeWithRecvError = addOpenStream(channel);
+
+    fireDataChannel('error', { type: 'error' });
+
+    expect(closeWithRecvError).toHaveBeenCalledOnce();
+  });
+
+  it('fails open streams once when closed twice', () => {
+    const { channel, fireDataChannel } = setupChannel();
+    const closeWithRecvError = addOpenStream(channel);
+
+    fireDataChannel('close');
+    channel.closeWithReason(new Error('again'));
+
+    expect(closeWithRecvError).toHaveBeenCalledOnce();
+  });
 
   it('resolves with the first reason when closed twice', async () => {
     const { channel } = setupChannel();
