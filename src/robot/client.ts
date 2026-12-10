@@ -1147,6 +1147,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
         this.cleanupEventListeners();
 
+        // Several signals can report this connection's loss. Only the first one, and only while
+        // the connection is still the current one, starts a reconnect or reports DISCONNECTED.
+        const { peerConnection } = webRTCConn;
+        let isLost = false;
+        const onConnectionLost = (event?: Event): void => {
+          if (isLost || this.peerConn !== peerConnection) {
+            return;
+          }
+          isLost = true;
+          this.onDisconnect(event);
+        };
+
         this.onICEConnectionStateChange = (): void => {
           /*
            * TODO: are there any disconnection scenarios where we can reuse the
@@ -1163,7 +1175,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
             });
           }
           if (iceState === 'closed') {
-            this.onDisconnect();
+            onConnectionLost();
           }
         };
 
@@ -1173,9 +1185,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         // event when the peerConn closes. Instead, listen to the data channel
         // closing and emit disconnect when that occurs.
         this.onDataChannelClose = (event: Event): void => {
-          this.onDisconnect(event);
+          onConnectionLost(event);
         };
         this.dataChannel.addEventListener('close', this.onDataChannelClose);
+
+        // The channel closes the peer connection itself on a data channel error, and that close
+        // fires neither listener above. Without this, every call fails with "connection closed"
+        // while the client still reports CONNECTED and never reconnects.
+        void webRTCConn.whenClosed?.then(() => {
+          onConnectionLost();
+        });
 
         this.transport = wrapTransportWithDebugLogging(webRTCConn.transport, connectionId);
 
