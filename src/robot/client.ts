@@ -66,6 +66,8 @@ import type { Robot } from './robot';
 import SessionManager from './session-manager';
 
 const DIAL_ABORTED_ERROR_MESSAGE = 'Dial operation aborted';
+const DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE =
+  'Connect cancelled: disconnect() was called while it waited';
 
 interface ICEServer {
   urls: string;
@@ -372,6 +374,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private closed: boolean;
 
+  /**
+   * Incremented by each disconnect() call, so a connect waiting on another connect or dial can tell
+   * that the user disconnected meanwhile.
+   */
+  private disconnectCount = 0;
+
   private robotServiceClient: Client<typeof RobotService> | undefined;
 
   private armServiceClient: Client<typeof ArmService> | undefined;
@@ -516,13 +524,15 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     // eslint-disable-next-line no-console
     console.debug('Connection closed, will try to reconnect');
+    const disconnectCountAtStart = this.disconnectCount;
     const backOffOpts: Partial<IBackOffOptions> = {
       retry: (error, attemptNumber) => {
         // eslint-disable-next-line no-console
         console.debug(`Failed to connect, attempt ${attemptNumber} with backoff`, error);
 
         this.currentRetryAttempt = attemptNumber;
-        if (this.closed) {
+        // disconnect() may not have set closed yet when an attempt it cancelled fails.
+        if (this.closed || this.disconnectCount !== disconnectCountAtStart) {
           return false;
         }
 
@@ -984,6 +994,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   public async disconnect(): Promise<void> {
     writeDebugLog('client_closed', { connectionId: this.connectionId });
+    // Before any await, so a waiting connect sees it whichever of the two resumes first.
+    this.disconnectCount += 1;
     this.emit(MachineConnectionEvent.DISCONNECTING, {});
 
     if (this.currentDialAbortSignal && this.dialing) {
@@ -1045,6 +1057,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       }
     };
 
+    const disconnectCountAtStart = this.disconnectCount;
     let waited = false;
     if (!abortSignal && this.dialing) {
       /*
@@ -1056,12 +1069,19 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       await this.dialing.catch(() => undefined);
     }
     // This lint is clearly wrong due to how the event loop works such that after an await, the condition may no longer be true.
-     
+
     while (this.connecting !== undefined) {
       waited = true;
       await this.connecting;
     }
     throwIfAborted();
+    /*
+     * A reconnect or connect() call has no abort signal. If disconnect() was called while it waited,
+     * the user's disconnect wins: don't connect again behind it.
+     */
+    if (this.disconnectCount !== disconnectCountAtStart) {
+      throw new ConnectError(DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE, Code.Canceled);
+    }
 
     /*
      * Read the dial target now, after waiting and before any further await. A dial() made while this
@@ -1306,8 +1326,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         host: serviceHost,
         error: error instanceof Error ? error.message : String(error),
       });
-      // A replaced dial isn't a disconnect: the dial that replaced it is connecting.
-      const aborted = error instanceof Error && error.message === DIAL_ABORTED_ERROR_MESSAGE;
+      /*
+       * A replaced dial isn't a disconnect, however it failed: the dial that replaced it is
+       * connecting. A dial cancelled by disconnect() is skipped too, since disconnect() emits
+       * DISCONNECTED itself.
+       */
+      const aborted = abortSignal?.abort === true;
       if (!this.isReconnecting && !aborted) {
         this.emit(MachineConnectionEvent.DISCONNECTED, {});
       }
