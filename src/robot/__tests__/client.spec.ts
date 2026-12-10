@@ -751,6 +751,146 @@ describe('RobotClient', () => {
 
       expect(dialWebRTCMock).toHaveBeenCalledTimes(2);
     });
+
+    it('applies the options of a dial when it waited on a connect to the same target', async () => {
+      const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
+      dialWebRTCMock.mockReset();
+      dialWebRTCMock.mockResolvedValueOnce(webRTCConnection());
+      const client = new RobotClient();
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+
+      let releaseConnect: (() => void) | undefined;
+      dialWebRTCMock
+        .mockImplementationOnce(
+          async () =>
+            new Promise((resolve) => {
+              releaseConnect = () => {
+                resolve(webRTCConnection());
+              };
+            }),
+        )
+        .mockResolvedValueOnce(webRTCConnection());
+      const connecting = client.connect();
+      await vi.waitFor(() => {
+        expect(releaseConnect).toBeDefined();
+      });
+      const dial = client.dial({ ...baseDialConfig, noReconnect: true, priority: 7 });
+      releaseConnect!();
+      await connecting;
+      await expect(dial).resolves.toBe(client);
+
+      // Before, the dial returned on the connect it waited on, without its priority.
+      expect(dialWebRTCMock).toHaveBeenCalledTimes(3);
+      expect(dialWebRTCMock.mock.calls[2]?.[2]?.webrtcOptions?.additionalSdpFields).toEqual({
+        'x-priority': 7,
+      });
+    });
+
+    it('keeps waiting on the dial that replaced the dial a connect waited on', async () => {
+      const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
+      dialWebRTCMock.mockReset();
+      let releaseFirst: (() => void) | undefined;
+      dialWebRTCMock
+        .mockImplementationOnce(
+          async () =>
+            new Promise((resolve) => {
+              releaseFirst = () => {
+                resolve(webRTCConnection());
+              };
+            }),
+        )
+        // The replacing dial's first attempt fails, so it waits out a backoff delay.
+        .mockRejectedValueOnce(new Error('signaling failed'))
+        .mockResolvedValue(webRTCConnection());
+      const client = new RobotClient();
+
+      const first = client.dial({ ...baseDialConfig, noReconnect: false });
+      await vi.waitFor(() => {
+        expect(releaseFirst).toBeDefined();
+      });
+      const waiting = client.connect();
+      const second = client.dial({
+        host: 'second.viam.cloud',
+        signalingAddress: 'https://second-signaling.viam.com',
+        reconnectMaxAttempts: 3,
+      });
+      releaseFirst!();
+      await Promise.allSettled([first]);
+      await expect(second).resolves.toBe(client);
+      await expect(waiting).resolves.toBeUndefined();
+
+      // Before, the connect dialed on its own during the replacing dial's backoff delay.
+      expect(dialWebRTCMock).toHaveBeenCalledTimes(3);
+      expect(dialWebRTCMock.mock.calls.slice(1).map((call) => call[1])).toEqual([
+        'second.viam.cloud',
+        'second.viam.cloud',
+      ]);
+    });
+
+    it('does not treat a dropped connection as connected', async () => {
+      const { client, dcAddEventListener } = setupEventListenerMocks();
+      const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+      const onClose = dcAddEventListener.mock.calls.find((call) => call[0] === 'close')?.[1];
+      onClose?.(new Event('close'));
+      dialWebRTCMock.mockClear();
+
+      // This dial fails before it connects, leaving the previous target in place.
+      const failingDial = client.dial({ host: 'remote.viam.cloud', noReconnect: true });
+      const waiting = client.connect();
+      await expect(failingDial).rejects.toThrow('Failed to connect via all methods');
+      await expect(waiting).resolves.toBeUndefined();
+
+      // Before, the connect returned on the dropped connection without dialing.
+      expect(dialWebRTCMock).toHaveBeenCalledOnce();
+    });
+
+    it('stops the heartbeat of a direct dial replaced after its connection check', async () => {
+      const dialDirectMock = vi.mocked(rpcModule.dialDirect);
+      dialDirectMock.mockReset();
+      let releaseCheck: (() => void) | undefined;
+      // The connection check waits to be released; later calls (a heartbeat) answer at once.
+      const staleTransport = createRouterTransport(({ service }) => {
+        service(RobotService, {
+          getOperations: async () =>
+            releaseCheck
+              ? { operations: [] }
+              : new Promise((resolve) => {
+                  releaseCheck = () => {
+                    resolve({ operations: [] });
+                  };
+                }),
+        });
+      });
+      const getOperations = vi.fn(() => ({ operations: [] }));
+      const currentTransport = createRouterTransport(({ service }) => {
+        service(RobotService, { getOperations, resourceNames: () => ({ resources: [] }) });
+      });
+      dialDirectMock.mockResolvedValueOnce(staleTransport).mockResolvedValueOnce(currentTransport);
+      const client = new RobotClient();
+
+      const first = client.dial({ host: 'first.local', noReconnect: true });
+      await vi.waitFor(() => {
+        expect(releaseCheck).toBeDefined();
+      });
+      const second = client.dial({ host: 'second.local', noReconnect: true });
+      vi.useFakeTimers();
+      releaseCheck!();
+      await Promise.allSettled([first]);
+      await expect(second).resolves.toBe(client);
+      getOperations.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // One heartbeat, every 10s. Before, the replaced dial's heartbeat ran too.
+      expect(getOperations).toHaveBeenCalledTimes(3);
+
+      await client.disconnect();
+      getOperations.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      // Before, disconnect() left the heartbeat running.
+      expect(getOperations).not.toHaveBeenCalled();
+    });
   });
 
   describe('retry logic on error', () => {

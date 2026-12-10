@@ -509,6 +509,9 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   private onDisconnect(event?: Event): void {
+    // The connection is gone: a connect waiting on another must not take it for a live one.
+    this.connectedTarget = undefined;
+
     if (this.noReconnect !== undefined && this.noReconnect) {
       this.emit(MachineConnectionEvent.DISCONNECTED, event ?? {});
       return;
@@ -1012,6 +1015,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
 
     this.cleanupEventListeners();
+    this.gRPCConnectionManager.stop();
 
     if (this.peerConn) {
       this.peerConn.close();
@@ -1059,20 +1063,25 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     const disconnectCountAtStart = this.disconnectCount;
     let waited = false;
-    if (!abortSignal && this.dialing) {
-      /*
-       * A dial in progress owns the connection. A reconnect started meanwhile (closing the old data
-       * channel sets one off) or a connect() call defers to it rather than racing it: it could pair
-       * the dial's new target with the previous dial's creds.
-       */
-      waited = true;
-      await this.dialing.catch(() => undefined);
-    }
-    // This lint is clearly wrong due to how the event loop works such that after an await, the condition may no longer be true.
-
-    while (this.connecting !== undefined) {
-      waited = true;
-      await this.connecting;
+    let awaitedDial: Promise<RobotClient> | undefined;
+    for (;;) {
+      if (!abortSignal && this.dialing && this.dialing !== awaitedDial) {
+        /*
+         * A dial in progress owns the connection. A reconnect started meanwhile (closing the old
+         * data channel sets one off) or a connect() call defers to it rather than racing it: it
+         * could pair the dial's new target with the previous dial's creds. Wait for every dial, not
+         * just the first: a dial replaced meanwhile settles while the dial that replaced it is
+         * between attempts, with no connect in progress.
+         */
+        awaitedDial = this.dialing;
+        waited = true;
+        await awaitedDial.catch(() => undefined);
+      } else if (this.connecting) {
+        waited = true;
+        await this.connecting;
+      } else {
+        break;
+      }
     }
     throwIfAborted();
     /*
@@ -1099,9 +1108,23 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     /*
      * The connect we waited on may have been for another target (a dial this one replaced) or may
-     * have failed. Only when it connected to this same target is there nothing left to do.
+     * have failed. Only when it connected to this same target is there nothing left to do, and only
+     * for a reconnect or a connect() with no options: a dial, or a connect() with options, brings
+     * settings (priority, headers, ICE and session options...) the connect it waited on may not
+     * have used.
      */
-    if (waited && this.connectedTarget && isSameTarget(this.connectedTarget, target)) {
+    const bringsOptions =
+      abortSignal !== undefined ||
+      credsOption !== undefined ||
+      priority !== undefined ||
+      dialTimeoutMs !== undefined ||
+      extraHeaders !== undefined;
+    if (
+      waited &&
+      !bringsOptions &&
+      this.connectedTarget &&
+      isSameTarget(this.connectedTarget, target)
+    ) {
       return;
     }
 
@@ -1112,6 +1135,9 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     this.connecting = new Promise<void>((resolve) => {
       this.connectResolve = resolve;
     });
+
+    // The previous connection is being replaced: stop checking it.
+    this.gRPCConnectionManager.stop();
 
     if (this.peerConn) {
       this.peerConn.close();
@@ -1330,6 +1356,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
        * DISCONNECTED itself.
        */
       const aborted = abortSignal?.abort === true;
+      // A direct connect cancelled after its check has started a heartbeat for a stale transport.
+      this.gRPCConnectionManager.stop();
       if (!this.isReconnecting && !aborted) {
         this.emit(MachineConnectionEvent.DISCONNECTED, {});
       }

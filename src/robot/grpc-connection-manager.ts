@@ -13,6 +13,10 @@ const timeoutBlob = new Blob(
 export default class GRPCConnectionManager {
   public connecting: Promise<void> | undefined;
 
+  /** Bumped by stop() and each heartbeat(), so only the latest heartbeat keeps running. */
+  private heartbeatGeneration = 0;
+  private stopWorker: (() => void) | undefined;
+
   constructor(
     private deferredTransport: () => Transport,
     private onDisconnect: () => void,
@@ -24,9 +28,23 @@ export default class GRPCConnectionManager {
     return createClient(RobotService, transport);
   }
 
+  /** Stops the heartbeat, so a connection that was replaced or closed is no longer checked. */
+  public stop(): void {
+    this.heartbeatGeneration += 1;
+    this.stopWorker?.();
+    this.stopWorker = undefined;
+  }
+
   public heartbeat() {
+    this.stop();
+    const generation = this.heartbeatGeneration;
+    const isCurrent = (): boolean => generation === this.heartbeatGeneration;
+
     let worker: Worker | undefined;
     const doHeartbeat = async () => {
+      if (!isCurrent()) {
+        return;
+      }
       try {
         /*
          * Bounded so a call that never settles (a silent network drop, or an access token provider
@@ -34,7 +52,14 @@ export default class GRPCConnectionManager {
          */
         await this.client.getOperations({}, { timeoutMs: this.heartbeatIntervalMs });
       } catch {
-        this.onDisconnect();
+        // A stopped heartbeat's call failing says nothing about the current connection.
+        if (isCurrent()) {
+          this.stop();
+          this.onDisconnect();
+        }
+        return;
+      }
+      if (!isCurrent()) {
         return;
       }
 
@@ -50,7 +75,11 @@ export default class GRPCConnectionManager {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     if (globalThis.Worker !== undefined) {
       const url = globalThis.URL.createObjectURL(timeoutBlob);
-      worker = new Worker(url);
+      const heartbeatWorker = new Worker(url);
+      worker = heartbeatWorker;
+      this.stopWorker = (): void => {
+        heartbeatWorker.terminate();
+      };
       URL.revokeObjectURL(url);
       worker.addEventListener('message', () => {
         doHeartbeat().catch(console.error); // eslint-disable-line no-console
