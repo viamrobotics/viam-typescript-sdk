@@ -414,6 +414,48 @@ export { SlamClient, SlamPosition, SlamProperties } from './services/slam';
 export * as slamApi from './gen/service/slam/v1/slam_pb';
 
 export {
+  StateMachineClient,
+  StateMachineStatus,
+  TransitionSource,
+  TransitionTargetKind,
+  type JobHistory,
+  type SendEventResult,
+  type StateDefinition,
+  type StateMachine,
+  type StateMachineDefinition,
+  type StateMachineState,
+  type Transition,
+  type TransitionTarget,
+} from './services/statemachine';
+/**
+ * Raw Protobuf interfaces for a StateMachine service.
+ *
+ * Generated with https://github.com/connectrpc/connect-es
+ *
+ * @deprecated Use {@link StateMachineClient} instead.
+ * @group Raw Protobufs
+ */
+export * as stateMachineApi from './gen/service/statemachine/v1/state_machine_pb';
+
+export {
+  TaskClient,
+  TaskPhase,
+  type Task,
+  type TaskProgress,
+  type TaskResult,
+  type TaskStatus,
+} from './services/task';
+/**
+ * Raw Protobuf interfaces for a Task service.
+ *
+ * Generated with https://github.com/connectrpc/connect-es
+ *
+ * @deprecated Use {@link TaskClient} instead.
+ * @group Raw Protobufs
+ */
+export * as taskApi from './gen/service/task/v1/task_pb';
+
+export {
   Classification,
   Detection,
   Detection3D,
