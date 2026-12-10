@@ -5,6 +5,8 @@ import type { Frame } from './gen/app/v1/robot_pb';
 import {
   DoCommandRequest,
   type DoCommandResponse,
+  Get3DModelsRequest,
+  type Get3DModelsResponse,
   type Geometry,
   GetGeometriesRequest,
   type GetGeometriesResponse,
@@ -13,6 +15,7 @@ import {
   KinematicsFileFormat,
   GetStatusRequest,
   type GetStatusResponse,
+  type KinematicModel,
   type Mesh,
 } from './gen/common/v1/common_pb';
 import type { Options, Vector3 } from './types';
@@ -189,6 +192,47 @@ export const getKinematicsFromClient = async function getKinematicsFromClient(
   };
 };
 
+/**
+ * Which mesh bytes a GetKinematics call asks for. Without a flag every mesh in the model comes back
+ * with its path and no bytes, which keeps a polled response small.
+ */
+export interface GetKinematicsOptions {
+  includeCollisionMeshes?: boolean;
+  includeVisualMeshes?: boolean;
+}
+
+/**
+ * Get the typed kinematic model using a resource client. Link translations are in mm, revolute
+ * limits in degrees and prismatic limits in mm.
+ *
+ * Throws when the response has no model, or one with no links and no joints, which is what a server
+ * or module that predates the typed model sends. getKinematicsFromClient still reads the deprecated
+ * bytes from those.
+ */
+export const getKinematicModelFromClient = async function getKinematicModelFromClient(
+  getKinematicsMethod: getKinematics,
+  name: string,
+  options: GetKinematicsOptions = {},
+  extra: Struct = Struct.fromJson({}),
+  callOptions: CallOptions = {},
+): Promise<KinematicModel> {
+  const request = new GetKinematicsRequest({
+    name,
+    extra,
+    ...options,
+  });
+
+  const { model } = await getKinematicsMethod(request, callOptions);
+
+  if (model === undefined || (model.links.length === 0 && model.joints.length === 0)) {
+    throw new Error(
+      `${name} did not return a kinematic model with any links or joints, its server or module may predate the typed model`,
+    );
+  }
+
+  return model;
+};
+
 type getGeometries = (
   request: PartialMessage<GetGeometriesRequest>,
   options?: CallOptions,
@@ -208,6 +252,27 @@ export const getGeometriesFromClient = async function getGeometriesFromClient(
 
   const response = await getGeometriesMethod(request, callOptions);
   return response.geometries;
+};
+
+type get3DModels = (
+  request: PartialMessage<Get3DModelsRequest>,
+  options?: CallOptions,
+) => Promise<Get3DModelsResponse>;
+
+/** Get the 3D models of a resource using a resource client */
+export const get3DModelsFromClient = async function get3DModelsFromClient(
+  get3DModelsMethod: get3DModels,
+  name: string,
+  extra: Struct = Struct.fromJson({}),
+  callOptions: CallOptions = {},
+): Promise<Record<string, Mesh>> {
+  const request = new Get3DModelsRequest({
+    name,
+    extra,
+  });
+
+  const response = await get3DModelsMethod(request, callOptions);
+  return response.models;
 };
 
 type getStatus = (

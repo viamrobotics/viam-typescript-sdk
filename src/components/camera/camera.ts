@@ -5,7 +5,7 @@ import type {
   IntrinsicParameters,
 } from '../../gen/component/camera/v1/camera_pb';
 import type { Resource } from '../../types';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export interface Properties {
   /** Whether the camera supports the return of point cloud data. */
@@ -41,6 +41,18 @@ export type MimeType =
 export interface Camera extends Resource {
   /** Get the geometries of the component in their current configuration */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const camera = new VIAM.CameraClient(machine, 'my_camera');
+   * const models = await camera.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Return a frame from a camera.

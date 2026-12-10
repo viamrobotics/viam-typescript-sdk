@@ -8,7 +8,12 @@ import {
   GetEventsRequest,
   TriggerEventRequest,
 } from '../../gen/component/inputcontroller/v1/input_controller_pb';
-import { doCommandFromClient, getGeometriesFromClient, getStatusFromClient } from '../../utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getGeometriesFromClient,
+  getStatusFromClient,
+} from '../../utils';
 import type { InputController, InputControllerEvent } from './input-controller';
 
 /**
@@ -31,6 +36,15 @@ export class InputControllerClient implements InputController {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,

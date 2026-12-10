@@ -71,25 +71,43 @@ jobs:
           git add api_version.lock
           git diff --cached --quiet || git commit -m "[WORKFLOW] Update API version to ${{ env.API_VERSION }}"
 
+      # Opened with REPO_READ_TOKEN (not GITHUB_TOKEN) so that PR workflows are
+      # triggered. That token only has the `repo` scope, which can't resolve
+      # team/user logins, so reviewers and edits are handled in the next step.
       - name: Push proto branch and open PR
         id: proto_pr
         env:
           GH_TOKEN: ${{ secrets.REPO_READ_TOKEN }}
         run: |
           git push --force origin ${{ env.PROTO_BRANCH }}
-          BODY="This is an auto-generated PR to update proto definitions. Check the commits to see which repos and commits are responsible for the changes.
+          cat > "$RUNNER_TEMP/proto_pr_body.md" <<'EOF'
+          This is an auto-generated PR to update proto definitions. Check the commits to see which repos and commits are responsible for the changes.
 
-          This is the **bottom** of a stack: the generated wrapper updates are in a follow-up PR based on this branch."
-          gh pr create \
-            --base main \
-            --head ${{ env.PROTO_BRANCH }} \
-            --title "Automated Protos Update" \
-            --body "$BODY" \
-            --reviewer viamrobotics/sdk \
-            || gh pr edit ${{ env.PROTO_BRANCH }} \
+          This is the **bottom** of a stack: the generated wrapper updates are in a follow-up PR based on this branch.
+          EOF
+          if [ -n "$(gh pr list --head ${{ env.PROTO_BRANCH }} --base main --state open --json number -q '.[].number')" ]; then
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          else
+            gh pr create \
+              --base main \
+              --head ${{ env.PROTO_BRANCH }} \
               --title "Automated Protos Update" \
-              --body "$BODY"
+              --body-file "$RUNNER_TEMP/proto_pr_body.md"
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "url=$(gh pr view ${{ env.PROTO_BRANCH }} --json url -q .url)" >> "$GITHUB_OUTPUT"
+
+      - name: Request reviewers on proto PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ steps.proto_pr.outputs.created }}" = "true" ]; then
+            gh pr edit ${{ env.PROTO_BRANCH }} --add-reviewer viamrobotics/sdk
+          else
+            gh pr edit ${{ env.PROTO_BRANCH }} \
+              --title "Automated Protos Update" \
+              --body-file "$RUNNER_TEMP/proto_pr_body.md"
+          fi
 
       # --- Top of the stack: AI-generated wrapper updates ---
 
@@ -313,6 +331,7 @@ jobs:
             - Ensure all imports are updated to include new Request/Response types.
             - Follow the established patterns in the repository.
             - Update `src/main.ts` if new public types or clients are added.
+            - Do NOT create scratch, helper, or temporary files inside the repository. If you need one, put it under `/tmp/` instead.
 
             ## Verification
             Run `npm run typecheck` and `npm run lint` and fix any errors you introduced. Then verify that:
@@ -327,6 +346,12 @@ jobs:
           git add src/components/ src/services/ src/app/ src/robot/ src/main.ts
           git diff --cached --quiet || git commit -m "[WORKFLOW] Update TypeScript wrappers from ${{ github.event.client_payload.repo_name }}, commit: ${{ github.event.client_payload.sha }}"
 
+      # Remove any untracked files left behind by the Claude step (e.g. scratch
+      # scripts) so they don't break linting or get swept into the formatting
+      # commit. Gitignored paths like src/gen/ and node_modules/ are preserved.
+      - name: Remove stray untracked files
+        run: git clean -fd
+
       - name: Format
         run: make format
 
@@ -335,28 +360,47 @@ jobs:
           git add -A
           git diff --cached --quiet || git commit -m "[WORKFLOW] Apply formatting"
 
+      # See the proto PR steps above for why this is split across two tokens.
       - name: Push wrapper branch and open stacked PR
+        id: wrapper_pr
         env:
           GH_TOKEN: ${{ secrets.REPO_READ_TOKEN }}
           PROTO_PR_URL: ${{ steps.proto_pr.outputs.url }}
         run: |
           if git diff --quiet ${{ env.PROTO_BRANCH }}..${{ env.WRAPPER_BRANCH }}; then
             echo "Claude made no wrapper changes; skipping the stacked PR."
+            echo "skipped=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git push --force origin ${{ env.WRAPPER_BRANCH }}
-          BODY="This is an auto-generated PR updating the TypeScript wrappers for the proto changes in $PROTO_PR_URL.
+          cat > "$RUNNER_TEMP/wrapper_pr_body.md" <<EOF
+          This is an auto-generated PR updating the TypeScript wrappers for the proto changes in $PROTO_PR_URL.
 
-          This PR is **stacked on top of** \`${{ env.PROTO_BRANCH }}\`. Review and merge $PROTO_PR_URL first; this PR will retarget to \`main\` automatically."
-          gh pr create \
-            --base ${{ env.PROTO_BRANCH }} \
-            --head ${{ env.WRAPPER_BRANCH }} \
-            --title "Automated Protos Update: TypeScript wrappers" \
-            --body "$BODY" \
-            --reviewer viamrobotics/sdk \
-            || gh pr edit ${{ env.WRAPPER_BRANCH }} \
+          This PR is **stacked on top of** \`${{ env.PROTO_BRANCH }}\`. Review and merge $PROTO_PR_URL first; this PR will retarget to \`main\` automatically.
+          EOF
+          if [ -n "$(gh pr list --head ${{ env.WRAPPER_BRANCH }} --base ${{ env.PROTO_BRANCH }} --state open --json number -q '.[].number')" ]; then
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          else
+            gh pr create \
+              --base ${{ env.PROTO_BRANCH }} \
+              --head ${{ env.WRAPPER_BRANCH }} \
               --title "Automated Protos Update: TypeScript wrappers" \
-              --body "$BODY"
+              --body-file "$RUNNER_TEMP/wrapper_pr_body.md"
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Request reviewers on wrapper PR
+        if: steps.wrapper_pr.outputs.skipped != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ steps.wrapper_pr.outputs.created }}" = "true" ]; then
+            gh pr edit ${{ env.WRAPPER_BRANCH }} --add-reviewer viamrobotics/sdk
+          else
+            gh pr edit ${{ env.WRAPPER_BRANCH }} \
+              --title "Automated Protos Update: TypeScript wrappers" \
+              --body-file "$RUNNER_TEMP/wrapper_pr_body.md"
+          fi
 
       - name: Notify slack of failure
         uses: slackapi/slack-github-action@v3

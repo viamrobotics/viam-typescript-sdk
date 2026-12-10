@@ -1185,22 +1185,20 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
            */
           mergedHeaders.delete('authorization');
           /*
-           * Ask for a token now, bounded by the dial's deadline. WebRTC signaling authenticates once
-           * per dial with it. A direct connection asks the provider on every call instead (see the
-           * wrapping below), but its first call has no deadline, so this lookup is what keeps a
-           * stuck provider from hanging the dial; its token is not used.
+           * WebRTC signaling authenticates once per dial, so ask for a fresh token now, bounded by
+           * the dial's deadline. A direct connection instead asks the provider on every call (see
+           * the wrapping below); its first call is bounded by the same deadline.
            */
-          // opts.dialTimeoutMs, not dialTimeoutMs: a reconnect calls connect() with no options.
-          const timeoutMs = opts.dialTimeoutMs;
-          const started = Date.now();
-          const accessToken = await resolveAccessToken(creds, undefined, timeoutMs);
-          throwIfAborted();
           if (webrtcEnabled) {
-            opts.accessToken = accessToken;
-          }
-          // The lookup spends part of the dial's deadline; give the rest of the dial only what's left.
-          if (timeoutMs !== undefined && timeoutMs > 0) {
-            opts.dialTimeoutMs = Math.max(1, timeoutMs - (Date.now() - started));
+            // opts.dialTimeoutMs, not dialTimeoutMs: a reconnect calls connect() with no options.
+            const timeoutMs = opts.dialTimeoutMs;
+            const started = Date.now();
+            opts.accessToken = await resolveAccessToken(creds, undefined, timeoutMs);
+            throwIfAborted();
+            // The lookup spends part of the dial's deadline; give signaling only the rest.
+            if (timeoutMs !== undefined && timeoutMs > 0) {
+              opts.dialTimeoutMs = Math.max(1, timeoutMs - (Date.now() - started));
+            }
           }
         } else {
           opts.accessToken = creds.payload;
@@ -1299,7 +1297,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
             : directTransport,
           connectionId,
         );
-        await this.gRPCConnectionManager.start();
+        await this.gRPCConnectionManager.start(opts.dialTimeoutMs);
         throwIfAborted();
       }
 

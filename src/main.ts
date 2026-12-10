@@ -303,7 +303,7 @@ export { PoseTrackerClient, type PoseTracker } from './components/posetracker';
  */
 export * as genericComponentApi from './gen/component/generic/v1/generic_connect';
 
-export { GripperClient, type Gripper } from './components/gripper';
+export { GripperClient, GripperProperties, type Gripper } from './components/gripper';
 /**
  * Raw Protobuf interfaces for a Gripper component.
  *
@@ -466,6 +466,7 @@ export {
   doCommandFromClient,
   enableDebugLogging,
   getStatusFromClient,
+  type GetKinematicsOptions,
   type GetKinematicsResult,
   type GetKinematicsResultWithMeshes,
   type KinematicsData,

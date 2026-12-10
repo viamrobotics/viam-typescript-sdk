@@ -2,7 +2,7 @@ import type { JsonValue, Struct } from '@bufbuild/protobuf';
 import type { Orientation, Resource, Vector3 } from '../../types';
 
 import * as sensorApi from '../../gen/component/movementsensor/v1/movementsensor_pb';
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 
 export type MovementSensorAccuracy = sensorApi.GetAccuracyResponse;
 export type MovementSensorPosition = sensorApi.GetPositionResponse;
@@ -33,6 +33,18 @@ export interface MovementSensor extends Resource {
    * API](https://docs.viam.com/reference/apis/components/movement-sensor/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const movementSensor = new VIAM.MovementSensorClient(machine, 'my_movement_sensor');
+   * const models = await movementSensor.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 
   /**
    * Get linear velocity across x/y/z axes.

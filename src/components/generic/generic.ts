@@ -1,4 +1,4 @@
-import type { Geometry } from '../../gen/common/v1/common_pb';
+import type { Geometry, Mesh } from '../../gen/common/v1/common_pb';
 import type { Struct, Resource } from '../../types';
 
 /** Represents a generic component. */
@@ -20,4 +20,16 @@ export interface Generic extends Resource {
    * API](https://docs.viam.com/reference/apis/components/generic/#getgeometries).
    */
   getGeometries: (extra?: Struct) => Promise<Geometry[]>;
+
+  /**
+   * Get the 3D models of the component.
+   *
+   * @example
+   *
+   * ```ts
+   * const generic = new VIAM.GenericComponentClient(machine, 'my_generic_component');
+   * const models = await generic.get3DModels();
+   * ```
+   */
+  get3DModels: (extra?: Struct) => Promise<Record<string, Mesh>>;
 }

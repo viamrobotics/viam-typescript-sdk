@@ -11,7 +11,12 @@ import {
   PlayStreamInit,
   PlayStreamRequest,
 } from '../../gen/component/audioout/v1/audioout_pb';
-import { doCommandFromClient, getGeometriesFromClient, getStatusFromClient } from '../../utils';
+import {
+  doCommandFromClient,
+  get3DModelsFromClient,
+  getGeometriesFromClient,
+  getStatusFromClient,
+} from '../../utils';
 import { type AudioOut } from './audio-out';
 
 /**
@@ -34,6 +39,15 @@ export class AudioOutClient implements AudioOut {
   async getGeometries(extra = {}, callOptions = this.callOptions) {
     return getGeometriesFromClient(
       this.client.getGeometries,
+      this.name,
+      Struct.fromJson(extra),
+      callOptions,
+    );
+  }
+
+  async get3DModels(extra = {}, callOptions = this.callOptions) {
+    return get3DModelsFromClient(
+      this.client.get3DModels,
       this.name,
       Struct.fromJson(extra),
       callOptions,
