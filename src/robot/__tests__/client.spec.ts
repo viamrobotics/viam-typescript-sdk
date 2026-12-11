@@ -902,7 +902,7 @@ describe('RobotClient', () => {
       return { dataChannel, fireClose };
     };
 
-    it('does not reconnect when the replaced connection reports its close late', async () => {
+    it('ignores the old data channel closing after dial() has switched to a new connection', async () => {
       const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
       dialWebRTCMock.mockReset();
       const old = listeningDataChannel();
@@ -918,7 +918,7 @@ describe('RobotClient', () => {
         signalingAddress: 'https://second-signaling.viam.com',
       });
 
-      // The old channel's close event arrives after the new connection is up.
+      // The close event from the first connection's data channel arrives after the second is up.
       old.fireClose();
       await new Promise((resolve) => {
         setTimeout(resolve, 200);
