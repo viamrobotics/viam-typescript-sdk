@@ -2351,4 +2351,58 @@ describe('RobotClient', () => {
       await client.disconnect();
     });
   });
+
+  describe('isConnected', () => {
+    it('is false before any dial', () => {
+      expect(new RobotClient().isConnected()).toBe(false);
+    });
+
+    it('is true after a direct gRPC dial and false after disconnect()', async () => {
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(createMockRobotServiceTransport());
+      const client = new RobotClient();
+
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true });
+      expect(client.isConnected()).toBe(true);
+
+      await client.disconnect();
+      expect(client.isConnected()).toBe(false);
+    });
+
+    it('is false once the heartbeat of a direct gRPC connection fails', async () => {
+      vi.useFakeTimers();
+      const getOperations = vi
+        .fn<() => object>()
+        .mockReturnValueOnce({ operations: [] })
+        .mockImplementation(() => {
+          throw new ConnectError('connection lost', Code.Unavailable);
+        });
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, { getOperations });
+        }),
+      );
+      const client = new RobotClient();
+
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true });
+      // The connection check passed; the heartbeat's first call fails.
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(client.isConnected()).toBe(false);
+      await client.disconnect();
+    });
+
+    it('is false for a WebRTC connection whose ICE state is not connected', async () => {
+      vi.mocked(rpcModule.dialWebRTC).mockResolvedValue({
+        transport: createMockRobotServiceTransport(),
+        peerConnection: createMockPeerConnection(vi.fn(), vi.fn(), vi.fn(), 'disconnected'),
+        dataChannel: createMockDataChannel(),
+      });
+      const client = new RobotClient();
+
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+
+      expect(client.isConnected()).toBe(false);
+      await client.disconnect();
+    });
+  });
 });

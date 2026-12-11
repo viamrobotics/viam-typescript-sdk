@@ -1092,6 +1092,13 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   public isConnected(): boolean {
+    /*
+     * A direct gRPC connection has no peer connection. It is live from a successful connect until
+     * disconnect(), a failed heartbeat or the next connect, which all clear connectedTarget.
+     */
+    if (this.connectedTarget?.webrtcEnabled === false) {
+      return true;
+    }
     return this.peerConn?.iceConnectionState === 'connected';
   }
 
