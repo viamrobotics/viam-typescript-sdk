@@ -2,7 +2,9 @@
 
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ArmService } from '../../gen/component/arm/v1/arm_connect';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
+import { ArmClient } from '../../components/arm/client';
 import { RobotClient } from '../client';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
@@ -2350,5 +2352,65 @@ describe('RobotClient', () => {
       expect(seen[1]).not.toBe(seen[0]);
       await client.disconnect();
     });
+  });
+  describe('transport after disconnect', () => {
+    /** A direct gRPC transport, which keeps working after disconnect(), that counts arm stops. */
+    const countingTransport = () => {
+      const stop = vi.fn(() => ({}));
+      const transport = createRouterTransport(({ service }) => {
+        service(RobotService, {
+          getOperations: () => ({ operations: [] }),
+          resourceNames: () => ({ resources: [] }),
+        });
+        service(ArmService, { stop });
+      });
+      return { transport, stop };
+    };
+
+    it.each([
+      { sessions: 'enabled', disableSessions: false },
+      { sessions: 'disabled', disableSessions: true },
+    ])('rejects calls after disconnect() with sessions $sessions', async ({ disableSessions }) => {
+      const { transport, stop } = countingTransport();
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(transport);
+      const client = new RobotClient();
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+      const arm = new ArmClient(client, 'arm');
+      await arm.stop();
+      expect(stop).toHaveBeenCalledOnce();
+
+      await client.disconnect();
+
+      // Before, both went out over the old transport.
+      await expect(client.resourceNames()).rejects.toThrow('not connected yet');
+      await expect(arm.stop()).rejects.toThrow('not connected yet');
+      expect(stop).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { sessions: 'enabled', disableSessions: false },
+      { sessions: 'disabled', disableSessions: true },
+    ])(
+      'sends calls over the new transport after dialing again with sessions $sessions',
+      async ({ disableSessions }) => {
+        const first = countingTransport();
+        const second = countingTransport();
+        vi.mocked(rpcModule.dialDirect)
+          .mockResolvedValueOnce(first.transport)
+          .mockResolvedValueOnce(second.transport);
+        const client = new RobotClient();
+        await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+        const arm = new ArmClient(client, 'arm');
+
+        await client.disconnect();
+        await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+        await arm.stop();
+
+        // Before, with sessions disabled, the arm client kept the first transport.
+        expect(first.stop).not.toHaveBeenCalled();
+        expect(second.stop).toHaveBeenCalledOnce();
+        await client.disconnect();
+      },
+    );
   });
 });
