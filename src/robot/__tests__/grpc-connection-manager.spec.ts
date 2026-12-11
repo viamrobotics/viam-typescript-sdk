@@ -162,4 +162,100 @@ describe('GRPCConnectionManager', () => {
     expect(heartbeat).toHaveBeenCalledOnce();
     expect(onDisconnect).toHaveBeenCalled();
   });
+
+  it('stops checking the connection after stop()', async () => {
+    vi.useFakeTimers();
+    const getOperations = vi.fn(() => new GetOperationsResponse());
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, { getOperations });
+    });
+    const connectionManager = new GRPCConnectionManager(() => transport, vi.fn(), 1000);
+
+    await connectionManager.start();
+    connectionManager.stop();
+    // Let the heartbeat's first call, already in flight, settle.
+    await vi.advanceTimersByTimeAsync(0);
+    getOperations.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(getOperations).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stopped heartbeat whose call fails', async () => {
+    let failCall: (() => void) | undefined;
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, {
+        getOperations: async () =>
+          failCall
+            ? new Promise<GetOperationsResponse>(() => {
+                // never settles
+              })
+            : new Promise<GetOperationsResponse>((_resolve, reject) => {
+                failCall = () => {
+                  reject(ConnectError.from(new Error('connection replaced')));
+                };
+              }),
+      });
+    });
+    const onDisconnect = vi.fn();
+    const connectionManager = new GRPCConnectionManager(() => transport, onDisconnect);
+
+    connectionManager.heartbeat();
+    await vi.waitFor(() => {
+      expect(failCall).toBeDefined();
+    });
+    connectionManager.stop();
+    failCall!();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('does not start a heartbeat when stop() is called during the connection check', async () => {
+    vi.useFakeTimers();
+    let releaseCheck: (() => void) | undefined;
+    const getOperations = vi.fn(
+      async () =>
+        new Promise<GetOperationsResponse>((resolve) => {
+          releaseCheck = () => {
+            resolve(new GetOperationsResponse());
+          };
+        }),
+    );
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, { getOperations });
+    });
+    const connectionManager = new GRPCConnectionManager(() => transport, vi.fn(), 1000);
+
+    const starting = connectionManager.start();
+    await vi.waitFor(() => {
+      expect(releaseCheck).toBeDefined();
+    });
+    connectionManager.stop();
+    releaseCheck!();
+    await starting;
+    getOperations.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(getOperations).not.toHaveBeenCalled();
+  });
+
+  it('clears the pending heartbeat timer on stop() when there is no Worker', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Worker', undefined);
+    try {
+      const connectionManager = setupConnectionManager();
+      await connectionManager.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+
+      connectionManager.stop();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
