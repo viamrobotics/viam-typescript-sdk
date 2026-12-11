@@ -2422,5 +2422,40 @@ describe('RobotClient', () => {
       expect(sendSessionHeartbeat).not.toHaveBeenCalled();
       await client.disconnect();
     });
+    it('does not keep alive a session that was starting when disconnect() was called', async () => {
+      SessionManager.heartbeatMonitoredMethods[armStop] = true;
+      let releaseStart: (() => void) | undefined;
+      const sendSessionHeartbeat = vi.fn(() => ({}));
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, {
+            getOperations: () => ({ operations: [] }),
+            startSession: async () =>
+              new Promise((resolve) => {
+                releaseStart = () => {
+                  resolve({ id: 'sid', heartbeatWindow: { seconds: 1n } });
+                };
+              }),
+            sendSessionHeartbeat,
+          });
+          service(ArmService, { stop: () => ({}) });
+        }),
+      );
+      const client = new RobotClient();
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true });
+      // The first heartbeat-monitored call starts a session; disconnect while it is starting.
+      const call = client.armService.stop({ name: 'arm' }).catch(() => undefined);
+      await vi.waitFor(() => {
+        expect(releaseStart).toBeDefined();
+      });
+      await client.disconnect();
+      vi.useFakeTimers();
+      releaseStart!();
+      await call;
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // Before, the session's heartbeat started after disconnect() and never stopped.
+      expect(sendSessionHeartbeat).not.toHaveBeenCalled();
+    });
   });
 });

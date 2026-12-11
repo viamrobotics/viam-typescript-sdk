@@ -269,4 +269,52 @@ describe('SessionManager', () => {
     // first session's heartbeat kept running alongside, doubling the count.
     expect(sendSessionHeartbeat).toHaveBeenCalledTimes(6);
   });
+  it('neither keeps nor heartbeats a session stopped while it was starting', async () => {
+    vi.useFakeTimers();
+    let releaseStart: (() => void) | undefined;
+    const startSession = vi
+      .fn<() => StartSessionResponse | Promise<StartSessionResponse>>()
+      .mockImplementationOnce(
+        async () =>
+          new Promise((resolve) => {
+            releaseStart = () => {
+              resolve(
+                new StartSessionResponse({
+                  id: 'sid1',
+                  heartbeatWindow: new Duration({ seconds: 1n }),
+                }),
+              );
+            };
+          }),
+      )
+      .mockReturnValue(
+        new StartSessionResponse({ id: 'sid2', heartbeatWindow: new Duration({ seconds: 1n }) }),
+      );
+    const sendSessionHeartbeat = vi.fn(() => new SendSessionHeartbeatResponse());
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, { startSession, sendSessionHeartbeat });
+    });
+    const sessionManager = setupSessionManager(transport);
+
+    const starting = sessionManager.getSessionMetadata();
+    await vi.waitFor(() => {
+      expect(releaseStart).toBeDefined();
+    });
+    sessionManager.stop();
+    releaseStart!();
+
+    // The call that was waiting goes out without the stopped session.
+    await expect(starting).resolves.toStrictEqual(new Headers());
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sendSessionHeartbeat).not.toHaveBeenCalled();
+
+    // The next call starts a session again, and keeps it alive.
+    await expect(sessionManager.getSessionMetadata()).resolves.toStrictEqual(
+      new Headers({ 'viam-sid': 'sid2' }),
+    );
+    expect(startSession).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sendSessionHeartbeat).toHaveBeenCalled();
+    sessionManager.stop();
+  });
 });

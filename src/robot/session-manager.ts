@@ -172,6 +172,11 @@ export default class SessionManager {
       return this.getSessionMetadataInner();
     }
 
+    /*
+     * stop() during the start means the client left or changed credentials: don't keep this
+     * session alive, and let the next call start a session again.
+     */
+    const generation = this.heartbeatGeneration;
     this.starting = new Promise<void>((resolve, reject) => {
       (async () => {
         const startSessionReq = new StartSessionRequest();
@@ -200,6 +205,11 @@ export default class SessionManager {
         this.heartbeatIntervalMs =
           (Number(heartbeatWindow.seconds) * 1e3 + heartbeatWindow.nanos / 1e6) / 5;
         await this.applyHeartbeatMonitoredMethods();
+        if (generation !== this.heartbeatGeneration) {
+          this.sessionsSupported = undefined;
+          resolve();
+          return;
+        }
         resolve();
         this.heartbeat().catch(console.error); // eslint-disable-line no-console
       })()
