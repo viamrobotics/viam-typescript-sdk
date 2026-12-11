@@ -241,4 +241,21 @@ describe('GRPCConnectionManager', () => {
 
     expect(getOperations).not.toHaveBeenCalled();
   });
+
+  it('clears the pending heartbeat timer on stop() when there is no Worker', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('Worker', undefined);
+    try {
+      const connectionManager = setupConnectionManager();
+      await connectionManager.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+
+      connectionManager.stop();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

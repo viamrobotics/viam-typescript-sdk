@@ -16,6 +16,7 @@ export default class GRPCConnectionManager {
   /** Bumped by stop() and each heartbeat(), so only the latest heartbeat keeps running. */
   private heartbeatGeneration = 0;
   private stopWorker: (() => void) | undefined;
+  private heartbeatTimeout: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private deferredTransport: () => Transport,
@@ -33,6 +34,9 @@ export default class GRPCConnectionManager {
     this.heartbeatGeneration += 1;
     this.stopWorker?.();
     this.stopWorker = undefined;
+    // Without a Worker, the next beat is a timer: clear it so it doesn't keep a Node process alive.
+    clearTimeout(this.heartbeatTimeout);
+    this.heartbeatTimeout = undefined;
   }
 
   public heartbeat() {
@@ -66,7 +70,7 @@ export default class GRPCConnectionManager {
       if (worker) {
         worker.postMessage(this.heartbeatIntervalMs);
       } else {
-        setTimeout(() => {
+        this.heartbeatTimeout = setTimeout(() => {
           doHeartbeat().catch(console.error); // eslint-disable-line no-console
         }, this.heartbeatIntervalMs);
       }

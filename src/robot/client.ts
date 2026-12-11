@@ -597,8 +597,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       if (supersededSinceStart()) {
         throw new ConnectError(RECONNECT_CANCELLED_ERROR_MESSAGE, Code.Canceled);
       }
-      // connectInternal, not connect(): a cancelled attempt must throw, so backOff stops.
-      return this.connectInternal();
+      /*
+       * connectInternal, not connect(): a cancelled attempt must throw, so backOff stops. It also
+       * stops an attempt already in progress when a dial() or disconnect() takes over.
+       */
+      return this.connectInternal({}, undefined, supersededSinceStart);
     }, backOffOpts)
       .then(() => {
         // A dial() or disconnect() that took over already cleared isReconnecting, and a newer
@@ -1110,18 +1113,22 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   /**
    * @param abortSignal - Set by dial() and disconnect() when the dial that started this connect is
    *   replaced or cancelled. Undefined for a reconnect or a public connect() call.
+   * @param isSuperseded - For a reconnect: true once a dial() or disconnect() has taken over. The
+   *   connect then stops as an aborted dial does: quietly, at its next check.
    */
   // TODO(RSDK-7672): refactor due to cognitive complexity
   private async connectInternal(
     { creds: credsOption, priority, dialTimeoutMs, extraHeaders }: ConnectOptions = {},
     abortSignal?: DialAbortSignal,
+    isSuperseded?: () => boolean,
   ): Promise<void> {
     if (!this.isReconnecting) {
       this.emit(MachineConnectionEvent.CONNECTING, {});
     }
 
+    const isAborted = (): boolean => abortSignal?.abort === true || isSuperseded?.() === true;
     const throwIfAborted = (): void => {
-      if (abortSignal?.abort === true) {
+      if (isAborted()) {
         throw new Error(DIAL_ABORTED_ERROR_MESSAGE);
       }
     };
@@ -1322,7 +1329,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
           opts,
           serviceHost !== '' && signalingAddress !== serviceHost,
         );
-        if (abortSignal?.abort === true) {
+        if (isAborted()) {
           // Replaced while dialing: drop this connection before any listener can react to it.
           webRTCConn.dataChannel.close();
           webRTCConn.peerConnection.close();
@@ -1427,9 +1434,9 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       /*
        * A replaced dial isn't a disconnect, however it failed: the dial that replaced it is
        * connecting. A dial cancelled by disconnect() is skipped too, since disconnect() emits
-       * DISCONNECTED itself.
+       * DISCONNECTED itself. The same holds for a reconnect a dial() or disconnect() took over.
        */
-      const aborted = abortSignal?.abort === true;
+      const aborted = isAborted();
       // A direct connect cancelled after its check has started a heartbeat for a stale transport.
       this.gRPCConnectionManager.stop();
       if (!this.isReconnecting && !aborted) {

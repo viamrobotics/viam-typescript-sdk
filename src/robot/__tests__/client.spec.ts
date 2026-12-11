@@ -1165,6 +1165,89 @@ describe('RobotClient', () => {
       await client.disconnect();
     });
 
+    it('stops a reconnect partway through a connect when dial() takes over and fails', async () => {
+      const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
+      dialWebRTCMock.mockReset();
+      const old = listeningDataChannel();
+      let releaseConnect: (() => void) | undefined;
+      dialWebRTCMock
+        .mockResolvedValueOnce({ ...webRTCConnection(), dataChannel: old.dataChannel })
+        // The reconnect's first attempt fails, so it waits before the next one.
+        .mockRejectedValueOnce(new Error('signaling failed'))
+        // The app's connect() hangs until released.
+        .mockImplementationOnce(
+          async () =>
+            new Promise((resolve) => {
+              releaseConnect = () => {
+                resolve(webRTCConnection());
+              };
+            }),
+        )
+        .mockRejectedValue(new Error('signaling failed'));
+      const client = new RobotClient();
+      await client.dial({ ...baseDialConfig, noReconnect: false, reconnectMaxAttempts: 5 });
+
+      old.fireClose();
+      await vi.waitFor(() => {
+        expect(dialWebRTCMock).toHaveBeenCalledTimes(2);
+      });
+      const connecting = client.connect();
+      await vi.waitFor(() => {
+        expect(releaseConnect).toBeDefined();
+      });
+      // Let the reconnect's next attempt start: it waits on the app's connect.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1000);
+      });
+      const dial = client.dial({
+        host: 'second.viam.cloud',
+        signalingAddress: 'https://second-signaling.viam.com',
+        reconnectMaxAttempts: 1,
+      });
+      releaseConnect!();
+      await connecting;
+      await expect(dial).rejects.toThrow('Failed to connect via all methods');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
+
+      // The first dial, the reconnect's failed attempt, the app's connect() and the failed dial.
+      // Before, the reconnect's next attempt then dialed the failed dial's target too.
+      expect(dialWebRTCMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('emits DISCONNECTED once when disconnect() ends a reconnect partway through a connect', async () => {
+      const dialWebRTCMock = vi.mocked(rpcModule.dialWebRTC);
+      dialWebRTCMock.mockReset();
+      const old = listeningDataChannel();
+      let failAttempt: (() => void) | undefined;
+      dialWebRTCMock
+        .mockResolvedValueOnce({ ...webRTCConnection(), dataChannel: old.dataChannel })
+        .mockImplementationOnce(
+          async () =>
+            new Promise((_resolve, reject) => {
+              failAttempt = () => {
+                reject(new Error('signaling failed'));
+              };
+            }),
+        );
+      const client = new RobotClient();
+      await client.dial({ ...baseDialConfig, noReconnect: false, reconnectMaxAttempts: 5 });
+      const disconnected: unknown[] = [];
+      client.on(MachineConnectionEvent.DISCONNECTED, (event) => disconnected.push(event));
+
+      old.fireClose();
+      await vi.waitFor(() => {
+        expect(failAttempt).toBeDefined();
+      });
+      const disconnecting = client.disconnect();
+      failAttempt!();
+      await disconnecting;
+
+      // Before, the reconnect's failed attempt emitted DISCONNECTED too.
+      expect(disconnected).toHaveLength(1);
+    });
+
     it('stops the heartbeat of a direct dial replaced after its connection check', async () => {
       const dialDirectMock = vi.mocked(rpcModule.dialDirect);
       dialDirectMock.mockReset();
