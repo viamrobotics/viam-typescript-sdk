@@ -597,21 +597,26 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       if (supersededSinceStart()) {
         throw new ConnectError(RECONNECT_CANCELLED_ERROR_MESSAGE, Code.Canceled);
       }
-      return this.connect();
+      // connectInternal, not connect(): a cancelled attempt must throw, so backOff stops.
+      return this.connectInternal();
     }, backOffOpts)
       .then(() => {
-        this.isReconnecting = false;
+        // A dial() or disconnect() that took over already cleared isReconnecting, and a newer
+        // reconnect may have set it since.
+        if (!supersededSinceStart()) {
+          this.isReconnecting = false;
+        }
         // eslint-disable-next-line no-console
         console.debug('Reconnected successfully!');
       })
       .catch((error: unknown) => {
-        this.isReconnecting = false;
         // The user's disconnect() or dial() ended it: that isn't a failed reconnect.
         if (supersededSinceStart()) {
           // eslint-disable-next-line no-console
           console.debug('Reconnection stopped by disconnect() or dial()');
           return;
         }
+        this.isReconnecting = false;
         // eslint-disable-next-line no-console
         console.debug(`Reconnection failed after ${this.currentRetryAttempt} attempt(s)`, error);
         this.emit(MachineConnectionEvent.RECONNECTION_FAILED, {
@@ -860,6 +865,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     validateDialConf(conf);
     // Before any await, so a reconnect waiting between attempts sees it.
     this.dialCount += 1;
+    // This dial takes over from any reconnect, which stops at its next attempt.
+    this.isReconnecting = false;
 
     if (this.dialing && this.currentDialAbortSignal) {
       // eslint-disable-next-line no-console
@@ -1037,6 +1044,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     // Before any await, so a waiting connect sees it whichever of the two resumes first.
     this.disconnectCount += 1;
     this.disconnecting = true;
+    // Any reconnect stops at its next attempt.
+    this.isReconnecting = false;
+    try {
+      await this.disconnectInternal();
+    } finally {
+      this.disconnecting = false;
+    }
+  }
+
+  private async disconnectInternal(): Promise<void> {
     this.emit(MachineConnectionEvent.DISCONNECTING, {});
 
     if (this.currentDialAbortSignal && this.dialing) {
@@ -1068,7 +1085,6 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     this.sessionManager.reset();
     this.connectedTarget = undefined;
     this.closed = true;
-    this.disconnecting = false;
     this.emit(MachineConnectionEvent.DISCONNECTED, {});
   }
 
@@ -1077,7 +1093,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   public async connect(options: ConnectOptions = {}): Promise<void> {
-    return this.connectInternal(options);
+    try {
+      await this.connectInternal(options);
+    } catch (error) {
+      // Cancelled by the user's disconnect(): like a cancelled dial(), that isn't a failure.
+      if (
+        error instanceof ConnectError &&
+        error.rawMessage === DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE
+      ) {
+        return;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -1092,7 +1119,6 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     if (!this.isReconnecting) {
       this.emit(MachineConnectionEvent.CONNECTING, {});
     }
-    this.closed = false;
 
     const throwIfAborted = (): void => {
       if (abortSignal?.abort === true) {
@@ -1129,6 +1155,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     if (this.disconnectCount !== disconnectCountAtStart) {
       throw new ConnectError(DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE, Code.Canceled);
     }
+    /*
+     * Only now, after waiting: a disconnect() that waited on the same connect resumes first and sets
+     * closed, and this connect must not be left connected but marked closed.
+     */
+    this.closed = false;
 
     /*
      * Read the dial target now, after waiting and before any further await. A dial() made while this
