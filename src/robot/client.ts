@@ -68,6 +68,7 @@ import SessionManager from './session-manager';
 const DIAL_ABORTED_ERROR_MESSAGE = 'Dial operation aborted';
 const DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE =
   'Connect cancelled: disconnect() was called while it waited';
+const RECONNECT_CANCELLED_ERROR_MESSAGE = 'Reconnect cancelled: disconnect() was called';
 
 interface ICEServer {
   urls: string;
@@ -569,7 +570,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     this.currentRetryAttempt = 0;
 
-    void backOff(async () => this.connect(), backOffOpts)
+    const disconnectedSinceStart = (): boolean => this.disconnectCount !== disconnectCountAtStart;
+    void backOff(async () => {
+      /*
+       * disconnect() may come while backOff waits between attempts. The attempt's own connect()
+       * starts after it, so it can't tell: check here.
+       */
+      if (disconnectedSinceStart()) {
+        throw new ConnectError(RECONNECT_CANCELLED_ERROR_MESSAGE, Code.Canceled);
+      }
+      return this.connect();
+    }, backOffOpts)
       .then(() => {
         this.isReconnecting = false;
         // eslint-disable-next-line no-console
@@ -577,6 +588,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       })
       .catch((error: unknown) => {
         this.isReconnecting = false;
+        // The user's disconnect() ended it: that isn't a failed reconnect.
+        if (disconnectedSinceStart()) {
+          // eslint-disable-next-line no-console
+          console.debug('Reconnection stopped by disconnect()');
+          return;
+        }
         // eslint-disable-next-line no-console
         console.debug(`Reconnection failed after ${this.currentRetryAttempt} attempt(s)`, error);
         this.emit(MachineConnectionEvent.RECONNECTION_FAILED, {
@@ -1136,8 +1153,13 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       this.connectResolve = resolve;
     });
 
-    // The previous connection is being replaced: stop checking it.
+    /*
+     * The previous connection is being replaced: stop checking it, and detach its listeners before
+     * closing it. Otherwise its close event reads as a lost connection and starts a reconnect behind
+     * this connect, which can retry after this connect fails or replace the connection it makes.
+     */
     this.gRPCConnectionManager.stop();
+    this.cleanupEventListeners();
 
     if (this.peerConn) {
       this.peerConn.close();
