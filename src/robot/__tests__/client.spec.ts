@@ -1828,6 +1828,126 @@ describe('RobotClient', () => {
     });
   });
 
+  describe('channel closed', () => {
+    const setupClosableConnection = () => {
+      const pcAddEventListener = vi.fn<(type: string, handler: (event: unknown) => void) => void>();
+      const peerConnection = createMockPeerConnection(vi.fn(), pcAddEventListener);
+      let closeChannel: ((reason: Error) => void) | undefined;
+      const closed = new Promise<Error>((resolve) => {
+        closeChannel = resolve;
+      });
+
+      return {
+        connection: {
+          transport: createMockRobotServiceTransport(),
+          peerConnection,
+          dataChannel: createMockDataChannel(),
+          whenClosed: closed,
+        },
+        closeChannel: (): void => {
+          closeChannel!(new rpcModule.ConnectionClosedError('data channel closed'));
+        },
+        fireIceState: (state: RTCIceConnectionState): void => {
+          (peerConnection as unknown as { iceConnectionState: string }).iceConnectionState = state;
+          for (const [type, handler] of pcAddEventListener.mock.calls) {
+            if (type === 'iceconnectionstatechange') {
+              handler({});
+            }
+          }
+        },
+      };
+    };
+
+    const captureEvents = (client: RobotClient, eventType: MachineConnectionEvent) => {
+      const events: unknown[] = [];
+      client.on(eventType, (event) => events.push(event));
+      return events;
+    };
+
+    it('reconnects when the channel closes without a peer connection or data channel event', async () => {
+      vi.useFakeTimers();
+      const first = setupClosableConnection();
+      const second = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC)
+        .mockReset()
+        .mockResolvedValueOnce(first.connection)
+        .mockResolvedValueOnce(second.connection);
+      const client = new RobotClient();
+      const reconnecting = captureEvents(client, MachineConnectionEvent.RECONNECTING);
+      await client.dial(baseDialConfig);
+
+      first.closeChannel();
+      await vi.advanceTimersByTimeAsync(TEST_TIMER_ADVANCE_MS);
+
+      expect(client.peerConnection).toBe(second.connection.peerConnection);
+      expect(reconnecting).toHaveLength(1);
+      expect(rpcModule.dialWebRTC).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the reason the channel closed with DISCONNECTED', async () => {
+      const closable = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC).mockReset().mockResolvedValueOnce(closable.connection);
+      const client = new RobotClient();
+      const disconnected = captureEvents(client, MachineConnectionEvent.DISCONNECTED);
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+
+      closable.closeChannel();
+      const reason = await closable.connection.whenClosed;
+
+      expect(disconnected).toEqual([{ error: reason }]);
+    });
+
+    it('reports DISCONNECTED once when the ICE state and the channel both report the loss', async () => {
+      const closable = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC).mockReset().mockResolvedValueOnce(closable.connection);
+      const client = new RobotClient();
+      const disconnected = captureEvents(client, MachineConnectionEvent.DISCONNECTED);
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+
+      closable.fireIceState('closed');
+      closable.closeChannel();
+      await closable.connection.whenClosed;
+
+      expect(disconnected).toHaveLength(1);
+    });
+
+    it('reports nothing more when the channel closes after disconnect()', async () => {
+      const closable = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC).mockReset().mockResolvedValueOnce(closable.connection);
+      const client = new RobotClient();
+      const disconnected = captureEvents(client, MachineConnectionEvent.DISCONNECTED);
+      await client.dial(baseDialConfig);
+
+      await client.disconnect();
+      closable.closeChannel();
+      await closable.connection.whenClosed;
+
+      expect(disconnected).toHaveLength(1);
+      expect(rpcModule.dialWebRTC).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a replaced connection whose channel closes later', async () => {
+      const first = setupClosableConnection();
+      const second = setupClosableConnection();
+      vi.mocked(rpcModule.dialWebRTC)
+        .mockReset()
+        .mockResolvedValueOnce(first.connection)
+        .mockResolvedValueOnce(second.connection);
+      const client = new RobotClient();
+      const reconnecting = captureEvents(client, MachineConnectionEvent.RECONNECTING);
+      const disconnected = captureEvents(client, MachineConnectionEvent.DISCONNECTED);
+      await client.dial(baseDialConfig);
+      await client.connect();
+
+      first.closeChannel();
+      await first.connection.whenClosed;
+
+      expect(reconnecting).toHaveLength(0);
+      expect(disconnected).toHaveLength(0);
+      expect(client.peerConnection).toBe(second.connection.peerConnection);
+    });
+  });
+
   describe('debug logging', () => {
     afterEach(() => {
       setDebugLogWriter(undefined);

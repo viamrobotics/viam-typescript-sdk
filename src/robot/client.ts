@@ -515,17 +515,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
   }
 
-  private onDisconnect(event?: Event): void {
+  /** @param cause The event that reported the loss, or the error that closed the channel. */
+  private onDisconnect(cause?: Event | Error): void {
+    const event = cause instanceof Error ? undefined : cause;
+
     // The connection is gone: a connect waiting on another must not take it for a live one.
     this.connectedTarget = undefined;
 
-    if (this.noReconnect !== undefined && this.noReconnect) {
-      this.emit(MachineConnectionEvent.DISCONNECTED, event ?? {});
-      return;
-    }
-
-    if (this.closed) {
-      this.emit(MachineConnectionEvent.DISCONNECTED, event ?? {});
+    if ((this.noReconnect !== undefined && this.noReconnect) || this.closed) {
+      this.emit(
+        MachineConnectionEvent.DISCONNECTED,
+        cause instanceof Error ? { error: cause } : (event ?? {}),
+      );
       return;
     }
 
@@ -1342,6 +1343,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
         this.cleanupEventListeners();
 
+        // Several signals can report this connection's loss. Only the first one, and only while
+        // the connection is still the current one, starts a reconnect or reports DISCONNECTED.
+        const { peerConnection } = webRTCConn;
+        let isLost = false;
+        const onConnectionLost = (cause?: Event | Error): void => {
+          if (isLost || this.peerConn !== peerConnection) {
+            return;
+          }
+          isLost = true;
+          this.onDisconnect(cause);
+        };
+
         this.onICEConnectionStateChange = (): void => {
           /*
            * TODO: are there any disconnection scenarios where we can reuse the
@@ -1358,7 +1371,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
             });
           }
           if (iceState === 'closed') {
-            this.onDisconnect();
+            onConnectionLost();
           }
         };
 
@@ -1368,9 +1381,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         // event when the peerConn closes. Instead, listen to the data channel
         // closing and emit disconnect when that occurs.
         this.onDataChannelClose = (event: Event): void => {
-          this.onDisconnect(event);
+          onConnectionLost(event);
         };
         this.dataChannel.addEventListener('close', this.onDataChannelClose);
+
+        // The channel closes the peer connection itself on a data channel error, and that close
+        // fires neither listener above. Without this, every call fails with "connection closed"
+        // while the client still reports CONNECTED and never reconnects.
+        void webRTCConn.whenClosed?.then((reason) => {
+          onConnectionLost(reason);
+        });
 
         this.transport = wrapTransportWithDebugLogging(webRTCConn.transport, connectionId);
 
