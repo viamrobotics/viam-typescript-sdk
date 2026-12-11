@@ -34,6 +34,10 @@ export default class SessionManager {
 
   private starting: Promise<void> | undefined;
 
+  /** Bumped by stop() and each heartbeat(), so only the latest heartbeat keeps running. */
+  private heartbeatGeneration = 0;
+  private stopWorker: (() => void) | undefined;
+
   private get client() {
     const transport = this.deferredTransport();
     return createClient(RobotService, transport);
@@ -63,6 +67,17 @@ export default class SessionManager {
     return md;
   }
 
+  /**
+   * Stops the session heartbeat. Without it the robot keeps the session alive for a client that has
+   * disconnected: a direct gRPC transport still works after disconnect, so the heartbeat never
+   * fails on its own.
+   */
+  public stop(): void {
+    this.heartbeatGeneration += 1;
+    this.stopWorker?.();
+    this.stopWorker = undefined;
+  }
+
   public reset() {
     if (this.starting) {
       return;
@@ -77,12 +92,22 @@ export default class SessionManager {
     if (!this.sessionsSupported || this.currentSessionID === '') {
       return;
     }
+    // One session, one heartbeat: replace any heartbeat already running.
+    this.stop();
+    const generation = this.heartbeatGeneration;
+    const isCurrent = (): boolean => generation === this.heartbeatGeneration;
     while (this.starting) {
       await this.starting;
+    }
+    if (!isCurrent()) {
+      return;
     }
 
     let worker: Worker | undefined;
     const doHeartbeat = async () => {
+      if (!isCurrent()) {
+        return;
+      }
       const sendHeartbeatReq = new SendSessionHeartbeatRequest({
         id: this.currentSessionID,
       });
@@ -106,6 +131,9 @@ export default class SessionManager {
           return;
         }
       }
+      if (!isCurrent()) {
+        return;
+      }
       if (worker) {
         worker.postMessage(this.heartbeatIntervalMs);
       } else {
@@ -122,7 +150,11 @@ export default class SessionManager {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     if (this.backgroundHeartbeat && globalThis.Worker !== undefined) {
       const url = globalThis.URL.createObjectURL(timeoutBlob);
-      worker = new Worker(url);
+      const heartbeatWorker = new Worker(url);
+      worker = heartbeatWorker;
+      this.stopWorker = (): void => {
+        heartbeatWorker.terminate();
+      };
       URL.revokeObjectURL(url);
       worker.addEventListener('message', () => {
         doHeartbeat().catch(console.error); // eslint-disable-line no-console

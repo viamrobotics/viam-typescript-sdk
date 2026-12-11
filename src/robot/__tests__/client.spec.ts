@@ -2,8 +2,10 @@
 
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ArmService } from '../../gen/component/arm/v1/arm_connect';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { RobotClient } from '../client';
+import SessionManager from '../session-manager';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -2348,6 +2350,76 @@ describe('RobotClient', () => {
       expect(seen[0]).toMatch(/^Bearer token-\d+$/u);
       expect(seen[1]).toMatch(/^Bearer token-\d+$/u);
       expect(seen[1]).not.toBe(seen[0]);
+      await client.disconnect();
+    });
+  });
+  describe('sessions', () => {
+    const armStop = '/viam.component.arm.v1.ArmService/Stop';
+    const monitoredMethods = { ...SessionManager.heartbeatMonitoredMethods };
+
+    afterEach(() => {
+      SessionManager.heartbeatMonitoredMethods = { ...monitoredMethods };
+    });
+
+    it('stops session heartbeats on disconnect() of a direct gRPC connection', async () => {
+      vi.useFakeTimers();
+      // A heartbeat-monitored call is what starts a session.
+      SessionManager.heartbeatMonitoredMethods[armStop] = true;
+      const sendSessionHeartbeat = vi.fn(() => ({}));
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, {
+            getOperations: () => ({ operations: [] }),
+            startSession: () => ({ id: 'sid', heartbeatWindow: { seconds: 1n } }),
+            sendSessionHeartbeat,
+          });
+          service(ArmService, { stop: () => ({}) });
+        }),
+      );
+      const client = new RobotClient();
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true });
+      await client.armService.stop({ name: 'arm' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sendSessionHeartbeat).toHaveBeenCalled();
+
+      await client.disconnect();
+      sendSessionHeartbeat.mockClear();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // Before, the old transport still worked, so the heartbeat never stopped.
+      expect(sendSessionHeartbeat).not.toHaveBeenCalled();
+    });
+
+    it('stops the old session heartbeat when a connect brings new credentials', async () => {
+      vi.useFakeTimers();
+      SessionManager.heartbeatMonitoredMethods[armStop] = true;
+      const sendSessionHeartbeat = vi.fn(() => ({}));
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(
+        createRouterTransport(({ service }) => {
+          service(RobotService, {
+            getOperations: () => ({ operations: [] }),
+            startSession: () => ({ id: 'sid', heartbeatWindow: { seconds: 1n } }),
+            sendSessionHeartbeat,
+          });
+          service(ArmService, { stop: () => ({}) });
+        }),
+      );
+      const client = new RobotClient();
+      await client.dial({
+        host: TEST_LOCAL_HOST,
+        noReconnect: true,
+        credentials: { type: 'api-key', authEntity: 'entity', payload: 'first' },
+      });
+      await client.armService.stop({ name: 'arm' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sendSessionHeartbeat).toHaveBeenCalled();
+
+      await client.connect({ creds: { type: 'api-key', authEntity: 'entity', payload: 'second' } });
+      sendSessionHeartbeat.mockClear();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // The new credentials start a new session on the next monitored call, not before.
+      expect(sendSessionHeartbeat).not.toHaveBeenCalled();
       await client.disconnect();
     });
   });
