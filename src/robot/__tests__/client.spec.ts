@@ -2,8 +2,11 @@
 
 import { Code, ConnectError, createRouterTransport } from '@connectrpc/connect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ArmService } from '../../gen/component/arm/v1/arm_connect';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
+import { ArmClient } from '../../components/arm/client';
 import { RobotClient } from '../client';
+import SessionManager from '../session-manager';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -2349,6 +2352,94 @@ describe('RobotClient', () => {
       expect(seen[1]).toMatch(/^Bearer token-\d+$/u);
       expect(seen[1]).not.toBe(seen[0]);
       await client.disconnect();
+    });
+  });
+  describe('transport after disconnect', () => {
+    /** A direct gRPC transport, which keeps working after disconnect(), that counts arm stops. */
+    const countingTransport = () => {
+      const stop = vi.fn(() => ({}));
+      const transport = createRouterTransport(({ service }) => {
+        service(RobotService, {
+          getOperations: () => ({ operations: [] }),
+          resourceNames: () => ({ resources: [] }),
+        });
+        service(ArmService, { stop });
+      });
+      return { transport, stop };
+    };
+
+    it.each([
+      { sessions: 'enabled', disableSessions: false },
+      { sessions: 'disabled', disableSessions: true },
+    ])('rejects calls after disconnect() with sessions $sessions', async ({ disableSessions }) => {
+      const { transport, stop } = countingTransport();
+      vi.mocked(rpcModule.dialDirect).mockResolvedValue(transport);
+      const client = new RobotClient();
+      await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+      const arm = new ArmClient(client, 'arm');
+      await arm.stop();
+      expect(stop).toHaveBeenCalledOnce();
+
+      await client.disconnect();
+
+      // Before, both went out over the old transport.
+      await expect(client.resourceNames()).rejects.toThrow('not connected yet');
+      await expect(arm.stop()).rejects.toBeInstanceOf(rpcModule.ConnectionClosedError);
+      expect(stop).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      { sessions: 'enabled', disableSessions: false },
+      { sessions: 'disabled', disableSessions: true },
+    ])(
+      'sends calls over the new transport after dialing again with sessions $sessions',
+      async ({ disableSessions }) => {
+        const first = countingTransport();
+        const second = countingTransport();
+        vi.mocked(rpcModule.dialDirect)
+          .mockResolvedValueOnce(first.transport)
+          .mockResolvedValueOnce(second.transport);
+        const client = new RobotClient();
+        await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+        const arm = new ArmClient(client, 'arm');
+
+        await client.disconnect();
+        await client.dial({ host: TEST_LOCAL_HOST, noReconnect: true, disableSessions });
+        await arm.stop();
+
+        // Before, with sessions disabled, the arm client kept the first transport.
+        expect(first.stop).not.toHaveBeenCalled();
+        expect(second.stop).toHaveBeenCalledOnce();
+        await client.disconnect();
+      },
+    );
+    it('ends the session heartbeat of a WebRTC connection after disconnect()', async () => {
+      vi.useFakeTimers();
+      const armStop = '/viam.component.arm.v1.ArmService/Stop';
+      const monitoredMethods = { ...SessionManager.heartbeatMonitoredMethods };
+      SessionManager.heartbeatMonitoredMethods[armStop] = true;
+      vi.mocked(rpcModule.dialWebRTC).mockResolvedValue({
+        transport: createRouterTransport(({ service }) => {
+          service(RobotService, {
+            startSession: () => ({ id: 'sid', heartbeatWindow: { seconds: 1n } }),
+            sendSessionHeartbeat: () => ({}),
+          });
+          service(ArmService, { stop: () => ({}) });
+        }),
+        peerConnection: createMockPeerConnection(),
+        dataChannel: createMockDataChannel(),
+      });
+      const client = new RobotClient();
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+      await client.armService.stop({ name: 'arm' });
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // The heartbeat's next call finds no transport and stops, as it does on a closed connection.
+      expect(vi.getTimerCount()).toBe(0);
+      SessionManager.heartbeatMonitoredMethods = monitoredMethods;
     });
   });
 });
