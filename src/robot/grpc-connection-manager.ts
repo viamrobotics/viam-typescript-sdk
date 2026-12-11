@@ -98,6 +98,7 @@ export default class GRPCConnectionManager {
     if (this.connecting) {
       await this.connecting;
     }
+    const generation = this.heartbeatGeneration;
 
     this.connecting = new Promise<void>((resolve, reject) => {
       (async () => {
@@ -119,6 +120,10 @@ export default class GRPCConnectionManager {
       this.connecting = undefined;
     }
 
+    // stop() was called during the check: the connection was given up on, so don't watch it.
+    if (generation !== this.heartbeatGeneration) {
+      return;
+    }
     this.heartbeat();
   }
 }

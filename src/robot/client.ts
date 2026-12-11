@@ -68,7 +68,7 @@ import SessionManager from './session-manager';
 const DIAL_ABORTED_ERROR_MESSAGE = 'Dial operation aborted';
 const DISCONNECTED_WHILE_WAITING_ERROR_MESSAGE =
   'Connect cancelled: disconnect() was called while it waited';
-const RECONNECT_CANCELLED_ERROR_MESSAGE = 'Reconnect cancelled: disconnect() was called';
+const RECONNECT_CANCELLED_ERROR_MESSAGE = 'Reconnect cancelled: dial() or disconnect() was called';
 
 interface ICEServer {
   urls: string;
@@ -381,6 +381,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
    */
   private disconnectCount = 0;
 
+  /** Incremented by each dial() call, so a reconnect can tell that a dial took over. */
+  private dialCount = 0;
+
+  /** True while disconnect() runs, so a connection lost meanwhile doesn't start a reconnect. */
+  private disconnecting = false;
+
   private robotServiceClient: Client<typeof RobotService> | undefined;
 
   private armServiceClient: Client<typeof ArmService> | undefined;
@@ -523,12 +529,24 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       return;
     }
 
+    /*
+     * disconnect() is closing the connection and emits DISCONNECTED itself. A dial in progress is
+     * replacing it, and reports its own result. Neither wants a reconnect.
+     */
+    if (this.disconnecting || this.dialing) {
+      return;
+    }
+
     this.isReconnecting = true;
     this.emit(MachineConnectionEvent.RECONNECTING, event);
 
     // eslint-disable-next-line no-console
     console.debug('Connection closed, will try to reconnect');
     const disconnectCountAtStart = this.disconnectCount;
+    const dialCountAtStart = this.dialCount;
+    // The user's disconnect() or dial() since this reconnect started ends it.
+    const supersededSinceStart = (): boolean =>
+      this.disconnectCount !== disconnectCountAtStart || this.dialCount !== dialCountAtStart;
     const backOffOpts: Partial<IBackOffOptions> = {
       retry: (error, attemptNumber) => {
         // eslint-disable-next-line no-console
@@ -536,7 +554,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
         this.currentRetryAttempt = attemptNumber;
         // disconnect() may not have set closed yet when an attempt it cancelled fails.
-        if (this.closed || this.disconnectCount !== disconnectCountAtStart) {
+        if (this.closed || supersededSinceStart()) {
           return false;
         }
 
@@ -570,13 +588,13 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
     this.currentRetryAttempt = 0;
 
-    const disconnectedSinceStart = (): boolean => this.disconnectCount !== disconnectCountAtStart;
     void backOff(async () => {
       /*
-       * disconnect() may come while backOff waits between attempts. The attempt's own connect()
-       * starts after it, so it can't tell: check here.
+       * disconnect() or dial() may come while backOff waits between attempts. The attempt's own
+       * connect() starts after it, so it can't tell: check here. A dial has its own retries; this
+       * reconnect would only replace the connection it makes, or connect after it failed.
        */
-      if (disconnectedSinceStart()) {
+      if (supersededSinceStart()) {
         throw new ConnectError(RECONNECT_CANCELLED_ERROR_MESSAGE, Code.Canceled);
       }
       return this.connect();
@@ -588,10 +606,10 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       })
       .catch((error: unknown) => {
         this.isReconnecting = false;
-        // The user's disconnect() ended it: that isn't a failed reconnect.
-        if (disconnectedSinceStart()) {
+        // The user's disconnect() or dial() ended it: that isn't a failed reconnect.
+        if (supersededSinceStart()) {
           // eslint-disable-next-line no-console
-          console.debug('Reconnection stopped by disconnect()');
+          console.debug('Reconnection stopped by disconnect() or dial()');
           return;
         }
         // eslint-disable-next-line no-console
@@ -840,6 +858,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   public async dial(conf: DialConf): Promise<RobotClient> {
     validateDialConf(conf);
+    // Before any await, so a reconnect waiting between attempts sees it.
+    this.dialCount += 1;
 
     if (this.dialing && this.currentDialAbortSignal) {
       // eslint-disable-next-line no-console
@@ -1016,6 +1036,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     writeDebugLog('client_closed', { connectionId: this.connectionId });
     // Before any await, so a waiting connect sees it whichever of the two resumes first.
     this.disconnectCount += 1;
+    this.disconnecting = true;
     this.emit(MachineConnectionEvent.DISCONNECTING, {});
 
     if (this.currentDialAbortSignal && this.dialing) {
@@ -1047,6 +1068,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     this.sessionManager.reset();
     this.connectedTarget = undefined;
     this.closed = true;
+    this.disconnecting = false;
     this.emit(MachineConnectionEvent.DISCONNECTED, {});
   }
 
@@ -1084,11 +1106,10 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     for (;;) {
       if (!abortSignal && this.dialing && this.dialing !== awaitedDial) {
         /*
-         * A dial in progress owns the connection. A reconnect started meanwhile (closing the old
-         * data channel sets one off) or a connect() call defers to it rather than racing it: it
-         * could pair the dial's new target with the previous dial's creds. Wait for every dial, not
-         * just the first: a dial replaced meanwhile settles while the dial that replaced it is
-         * between attempts, with no connect in progress.
+         * A dial in progress owns the connection. A connect() call defers to it rather than racing
+         * it: it could pair the dial's new target with the previous dial's creds. Wait for every
+         * dial, not just the first: a dial replaced meanwhile settles while the dial that replaced
+         * it is between attempts, with no connect in progress.
          */
         awaitedDial = this.dialing;
         waited = true;

@@ -212,4 +212,33 @@ describe('GRPCConnectionManager', () => {
 
     expect(onDisconnect).not.toHaveBeenCalled();
   });
+
+  it('does not start a heartbeat when stop() is called during the connection check', async () => {
+    vi.useFakeTimers();
+    let releaseCheck: (() => void) | undefined;
+    const getOperations = vi.fn(
+      async () =>
+        new Promise<GetOperationsResponse>((resolve) => {
+          releaseCheck = () => {
+            resolve(new GetOperationsResponse());
+          };
+        }),
+    );
+    const transport = createRouterTransport(({ service }) => {
+      service(RobotService, { getOperations });
+    });
+    const connectionManager = new GRPCConnectionManager(() => transport, vi.fn(), 1000);
+
+    const starting = connectionManager.start();
+    await vi.waitFor(() => {
+      expect(releaseCheck).toBeDefined();
+    });
+    connectionManager.stop();
+    releaseCheck!();
+    await starting;
+    getOperations.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(getOperations).not.toHaveBeenCalled();
+  });
 });
