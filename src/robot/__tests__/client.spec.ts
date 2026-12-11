@@ -6,6 +6,7 @@ import { ArmService } from '../../gen/component/arm/v1/arm_connect';
 import { RobotService } from '../../gen/robot/v1/robot_connect';
 import { ArmClient } from '../../components/arm/client';
 import { RobotClient } from '../client';
+import SessionManager from '../session-manager';
 import { DIAL_TIMEOUT } from '../../constants';
 import { MachineConnectionEvent } from '../../events';
 import * as rpcModule from '../../rpc';
@@ -2383,7 +2384,7 @@ describe('RobotClient', () => {
 
       // Before, both went out over the old transport.
       await expect(client.resourceNames()).rejects.toThrow('not connected yet');
-      await expect(arm.stop()).rejects.toThrow('not connected yet');
+      await expect(arm.stop()).rejects.toBeInstanceOf(rpcModule.ConnectionClosedError);
       expect(stop).toHaveBeenCalledOnce();
     });
 
@@ -2412,5 +2413,33 @@ describe('RobotClient', () => {
         await client.disconnect();
       },
     );
+    it('ends the session heartbeat of a WebRTC connection after disconnect()', async () => {
+      vi.useFakeTimers();
+      const armStop = '/viam.component.arm.v1.ArmService/Stop';
+      const monitoredMethods = { ...SessionManager.heartbeatMonitoredMethods };
+      SessionManager.heartbeatMonitoredMethods[armStop] = true;
+      vi.mocked(rpcModule.dialWebRTC).mockResolvedValue({
+        transport: createRouterTransport(({ service }) => {
+          service(RobotService, {
+            startSession: () => ({ id: 'sid', heartbeatWindow: { seconds: 1n } }),
+            sendSessionHeartbeat: () => ({}),
+          });
+          service(ArmService, { stop: () => ({}) });
+        }),
+        peerConnection: createMockPeerConnection(),
+        dataChannel: createMockDataChannel(),
+      });
+      const client = new RobotClient();
+      await client.dial({ ...baseDialConfig, noReconnect: true });
+      await client.armService.stop({ name: 'arm' });
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      // The heartbeat's next call finds no transport and stops, as it does on a closed connection.
+      expect(vi.getTimerCount()).toBe(0);
+      SessionManager.heartbeatMonitoredMethods = monitoredMethods;
+    });
   });
 });

@@ -57,7 +57,13 @@ import { NavigationService } from '../gen/service/navigation/v1/navigation_conne
 import { SLAMService } from '../gen/service/slam/v1/slam_connect';
 import { VisionService } from '../gen/service/vision/v1/vision_connect';
 import { WorldStateStoreService } from '../gen/service/worldstatestore/v1/world_state_store_connect';
-import { dialDirect, dialWebRTC, wrapTransportWithDebugLogging, type DialOptions } from '../rpc';
+import {
+  ConnectionClosedError,
+  dialDirect,
+  dialWebRTC,
+  wrapTransportWithDebugLogging,
+  type DialOptions,
+} from '../rpc';
 import { type ResourceName } from '../types';
 import { clientHeaders } from '../utils';
 import GRPCConnectionManager from './grpc-connection-manager';
@@ -467,27 +473,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
 
     this.gRPCConnectionManager = new GRPCConnectionManager(
-      (): Transport => {
-        if (!this.transport) {
-          throw new Error(RobotClient.notConnectedYetStr);
-        }
-        return this.transport;
-      },
+      (): Transport => this.requireTransport(),
       () => {
         this.onDisconnect();
       },
     );
-    this.sessionManager = new SessionManager(this.serviceHost, (): Transport => {
-      if (!this.transport) {
-        throw new Error(RobotClient.notConnectedYetStr);
-      }
-      return this.transport;
-    });
+    this.sessionManager = new SessionManager(this.serviceHost, (): Transport =>
+      this.requireTransport(),
+    );
     this.clientTransport = new DeferredTransport((): Transport => {
-      if (!this.transport) {
-        throw new Error(RobotClient.notConnectedYetStr);
-      }
-      return this.sessionOptions.disabled ? this.transport : this.sessionManager.transport;
+      const transport = this.requireTransport();
+      return this.sessionOptions.disabled ? transport : this.sessionManager.transport;
     });
 
     // For each connection event type, add a listener to capture that
@@ -662,6 +658,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   private static readonly notConnectedYetStr = 'not connected yet';
+
+  /**
+   * The transport of the current connection. Without one, before the first connect or after
+   * disconnect(), it throws a ConnectionClosedError: the error a closed WebRTC connection gives,
+   * which the session heartbeat also takes as its cue to stop.
+   */
+  private requireTransport(): Transport {
+    if (!this.transport) {
+      throw new ConnectionClosedError(RobotClient.notConnectedYetStr);
+    }
+    return this.transport;
+  }
 
   get robotService(): Client<typeof RobotService> {
     if (!this.robotServiceClient) {
