@@ -56,6 +56,8 @@ import { MLModelService } from '../gen/service/mlmodel/v1/mlmodel_connect';
 import { MotionService } from '../gen/service/motion/v1/motion_connect';
 import { NavigationService } from '../gen/service/navigation/v1/navigation_connect';
 import { SLAMService } from '../gen/service/slam/v1/slam_connect';
+import { StateMachineService } from '../gen/service/statemachine/v1/state_machine_connect';
+import { TaskService } from '../gen/service/task/v1/task_connect';
 import { VisionService } from '../gen/service/vision/v1/vision_connect';
 import { WorldStateStoreService } from '../gen/service/worldstatestore/v1/world_state_store_connect';
 import { dialDirect, dialWebRTC, wrapTransportWithDebugLogging, type DialOptions } from '../rpc';
@@ -427,6 +429,10 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private worldStateStoreServiceClient: Client<typeof WorldStateStoreService> | undefined;
 
+  private stateMachineServiceClient: Client<typeof StateMachineService> | undefined;
+
+  private taskServiceClient: Client<typeof TaskService> | undefined;
+
   private currentRetryAttempt = 0;
   private isReconnecting = false;
 
@@ -751,6 +757,16 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   get worldStateStoreService(): Client<typeof WorldStateStoreService> {
     this.worldStateStoreServiceClient ??= this.createServiceClient(WorldStateStoreService);
     return this.worldStateStoreServiceClient;
+  }
+
+  get stateMachineService(): Client<typeof StateMachineService> {
+    this.stateMachineServiceClient ??= this.createServiceClient(StateMachineService);
+    return this.stateMachineServiceClient;
+  }
+
+  get taskService(): Client<typeof TaskService> {
+    this.taskServiceClient ??= this.createServiceClient(TaskService);
+    return this.taskServiceClient;
   }
 
   createServiceClient<T extends ServiceType>(svcType: T): Client<T> {
