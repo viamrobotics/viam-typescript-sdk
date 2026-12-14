@@ -1,0 +1,28 @@
+export { ChatModelClient } from './chat-model/client';
+export type { ChatModel } from './chat-model/chat-model';
+export {
+  type AudioDelta,
+  type ChatAudio,
+  type ChatImage,
+  type ChatMessage,
+  type ChatOptions,
+  type ChatResponseChunk,
+  type ContentPart,
+  type EmbedResult,
+  type Embedding,
+  FinishReason,
+  type ModelInfo,
+  ReasoningEffort,
+  type ReasoningParams,
+  Role,
+  type SamplingParams,
+  type TokenCount,
+  type Tool,
+  type ToolCall,
+  type ToolCallDelta,
+  type ToolChoice,
+  ToolChoiceMode,
+  type AudioOutputParams,
+  type ResponseFormat,
+  type Usage,
+} from './chat-model/types';
