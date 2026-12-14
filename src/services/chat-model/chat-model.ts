@@ -11,15 +11,17 @@ import type {
 } from './types';
 
 /**
- * A service that serves one or more large language models: chat completion with tool calling,
- * token counting, embeddings, and hot-swappable LoRA adapters.
+ * A service that serves one or more large language models: chat completion with tool calling, token
+ * counting, embeddings, and hot-swappable LoRA adapters.
  *
  * @example
  *
  * ```ts
  * const chatModel = new VIAM.ChatModelClient(machine, 'my_chat_model');
  *
- * for await (const chunk of chatModel.chat([{ role: VIAM.Role.USER, content: [{ part: { case: 'text', value: 'Hello!' } }] }])) {
+ * for await (const chunk of chatModel.chat([
+ *   { role: VIAM.Role.USER, content: [{ part: { case: 'text', value: 'Hello!' } }] },
+ * ])) {
  *   process.stdout.write(chunk.contentDelta);
  * }
  * ```
@@ -53,7 +55,7 @@ export interface ChatModel extends Resource {
   chat: (
     messages: ChatMessage[],
     options?: ChatOptions,
-    extra?: Struct
+    extra?: Struct,
   ) => AsyncIterable<ChatResponseChunk>;
 
   /**
@@ -89,7 +91,7 @@ export interface ChatModel extends Resource {
     messages: ChatMessage[],
     model?: string,
     tools?: Tool[],
-    extra?: Struct
+    extra?: Struct,
   ) => Promise<TokenCount>;
 
   /**
@@ -111,7 +113,7 @@ export interface ChatModel extends Resource {
     inputs: string[],
     model?: string,
     dimensions?: number,
-    extra?: Struct
+    extra?: Struct,
   ) => Promise<EmbedResult>;
 
   /**
@@ -133,7 +135,7 @@ export interface ChatModel extends Resource {
     adapterName: string,
     path: string,
     baseModel?: string,
-    extra?: Struct
+    extra?: Struct,
   ) => Promise<void>;
 
   /**

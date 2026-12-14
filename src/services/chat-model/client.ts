@@ -44,7 +44,7 @@ export class ChatModelClient implements ChatModel {
       audioOutput,
     }: ChatOptions = {},
     extra = {},
-    callOptions = this.callOptions
+    callOptions = this.callOptions,
   ): AsyncIterable<ChatResponseChunk> {
     const request = new ChatRequest({
       name: this.name,
@@ -83,7 +83,7 @@ export class ChatModelClient implements ChatModel {
     model = '',
     tools: Tool[] = [],
     extra = {},
-    callOptions = this.callOptions
+    callOptions = this.callOptions,
   ) {
     const request = new CountTokensRequest({
       name: this.name,
@@ -103,7 +103,7 @@ export class ChatModelClient implements ChatModel {
     model = '',
     dimensions?: number,
     extra = {},
-    callOptions = this.callOptions
+    callOptions = this.callOptions,
   ) {
     const request = new EmbedRequest({
       name: this.name,
@@ -123,7 +123,7 @@ export class ChatModelClient implements ChatModel {
     path: string,
     baseModel = '',
     extra = {},
-    callOptions = this.callOptions
+    callOptions = this.callOptions,
   ) {
     const request = new LoadAdapterRequest({
       name: this.name,
@@ -156,14 +156,14 @@ export class ChatModelClient implements ChatModel {
 
   async doCommand(
     command: Struct | Record<string, JsonValue>,
-    callOptions = this.callOptions
+    callOptions = this.callOptions,
   ): Promise<JsonValue> {
     return doCommandFromClient(
       this.client.doCommand,
       this.name,
       command,
       this.options,
-      callOptions
+      callOptions,
     );
   }
 }
