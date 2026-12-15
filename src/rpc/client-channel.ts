@@ -47,12 +47,22 @@ export class ClientChannel extends BaseChannel implements Transport {
     });
   }
 
-  private onConnectionTerminated() {
-    // we may call this twice but we know closed will be true at this point.
-    this.closeWithReason(new ConnectionClosedError('data channel closed'));
+  /**
+   * Closes the channel and fails every open stream, so no call waits on a reply that cannot arrive.
+   * A data channel error closes through here too, and closing the peer connection fires no event.
+   */
+  public override closeWithReason(err: Error): void {
+    if (this.isClosed()) {
+      return;
+    }
+    super.closeWithReason(err);
     for (const stream of this.streams.values()) {
       stream.cs.closeWithRecvError();
     }
+  }
+
+  private onConnectionTerminated() {
+    this.closeWithReason(new ConnectionClosedError('data channel closed'));
   }
 
   private onChannelMessage(event: MessageEvent<ArrayBuffer>) {

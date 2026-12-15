@@ -487,6 +487,12 @@ export interface WebRTCConnection {
   transport: Transport;
   peerConnection: RTCPeerConnection;
   dataChannel: RTCDataChannel;
+  /**
+   * Resolves with the reason once the connection's channel closes. Every call on `transport` fails
+   * from then on. Neither `peerConnection` nor `dataChannel` fires an event for every way the
+   * channel can close, so watch this to learn the connection is gone.
+   */
+  whenClosed?: Promise<Error>;
 }
 
 const getSignalingClient = async (
@@ -604,6 +610,7 @@ export const dialWebRTC = async (
       transport: enableGRPCTraceLogging(wrappedTransport, host),
       peerConnection: pc,
       dataChannel: dc,
+      whenClosed: cc.whenClosed,
     };
   } catch (error) {
     console.error('error dialing', error); // eslint-disable-line no-console
