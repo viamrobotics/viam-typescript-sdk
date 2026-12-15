@@ -3,11 +3,18 @@ import { ConnectionClosedError } from './connection-closed-error';
 
 export class BaseChannel {
   public readonly ready: Promise<unknown>;
+  /**
+   * Resolves with the reason once the channel closes, whatever closed it. Closing the peer
+   * connection fires no event on it or on its data channel, so this is the only signal for some
+   * closes, such as one caused by a data channel error.
+   */
+  public readonly whenClosed: Promise<Error>;
 
   private readonly peerConn: RTCPeerConnection;
   private readonly dataChannel: RTCDataChannel;
   private pResolve: ((value: unknown) => void) | undefined;
   private pReject: ((reason?: unknown) => void) | undefined;
+  private resolveClosed: ((reason: Error) => void) | undefined;
 
   private closed = false;
   private closedReason: Error | undefined;
@@ -21,6 +28,10 @@ export class BaseChannel {
     this.ready = new Promise<unknown>((resolve, reject) => {
       this.pResolve = resolve;
       this.pReject = reject;
+    });
+
+    this.whenClosed = new Promise<Error>((resolve) => {
+      this.resolveClosed = resolve;
     });
 
     dataChannel.addEventListener('open', () => {
@@ -57,6 +68,7 @@ export class BaseChannel {
     this.closed = true;
     this.closedReason = err;
     this.pReject?.(err);
+    this.resolveClosed?.(err);
     this.peerConn.close();
     this.dataChannel.close();
   }
