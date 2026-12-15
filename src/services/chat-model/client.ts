@@ -1,10 +1,12 @@
-import { Struct, type JsonValue, type PartialMessage } from '@bufbuild/protobuf';
+import { Struct, type JsonValue, type PartialMessage, type PlainMessage } from '@bufbuild/protobuf';
 import type { CallOptions, Client } from '@connectrpc/connect';
 import { ChatModelService } from '../../gen/service/chatmodel/v1/chatmodel_connect';
 import {
   ChatRequest,
   CountTokensRequest,
+  type CountTokensResponse,
   EmbedRequest,
+  type EmbedResponse,
   ListModelsRequest,
   LoadAdapterRequest,
   UnloadAdapterRequest,
@@ -17,7 +19,6 @@ import type { RobotClient } from '../../robot';
 import type { Options } from '../../types';
 import { doCommandFromClient, getStatusFromClient } from '../../utils';
 import type { ChatModel, ChatOptions } from './chat-model';
-import type { EmbedResult, TokenCount } from './types';
 
 /**
  * A gRPC-web client for a ChatModel service.
@@ -69,7 +70,7 @@ export class ChatModelClient implements ChatModel {
     options: { model?: string; tools?: PartialMessage<Tool>[] } = {},
     extra = {},
     callOptions = this.callOptions,
-  ): Promise<TokenCount> {
+  ): Promise<PlainMessage<CountTokensResponse>> {
     const request = new CountTokensRequest({
       name: this.name,
       model: options.model,
@@ -80,11 +81,7 @@ export class ChatModelClient implements ChatModel {
 
     this.options.requestLogger?.(request);
 
-    const response = await this.client.countTokens(request, callOptions);
-    return {
-      tokenCount: response.tokenCount,
-      contextLength: response.contextLength,
-    };
+    return this.client.countTokens(request, callOptions);
   }
 
   async embed(
@@ -92,7 +89,7 @@ export class ChatModelClient implements ChatModel {
     options: { model?: string; dimensions?: number } = {},
     extra = {},
     callOptions = this.callOptions,
-  ): Promise<EmbedResult> {
+  ): Promise<PlainMessage<EmbedResponse>> {
     const request = new EmbedRequest({
       name: this.name,
       model: options.model,
@@ -103,11 +100,7 @@ export class ChatModelClient implements ChatModel {
 
     this.options.requestLogger?.(request);
 
-    const response = await this.client.embed(request, callOptions);
-    return {
-      embeddings: response.embeddings.map((embedding) => embedding.values),
-      usage: response.usage,
-    };
+    return this.client.embed(request, callOptions);
   }
 
   async loadAdapter(

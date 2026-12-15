@@ -19,9 +19,9 @@ import {
   UnloadAdapterResponse,
 } from '../../gen/service/chatmodel/v1/chatmodel_pb';
 import { RobotClient } from '../../robot';
-import { collectChat, messageText } from './chat-model';
+import { collectChat } from './chat-model';
 import { ChatModelClient } from './client';
-import { textMessage } from './text-message';
+import { messageText, textMessage } from './text-message';
 
 vi.mock('../../robot');
 
@@ -107,13 +107,13 @@ describe('ChatModelClient', () => {
   it('counts tokens', async () => {
     await expect(
       llm.countTokens([textMessage(Role.USER, 'hi')], { model: 'me' }),
-    ).resolves.toStrictEqual({ tokenCount: 42, contextLength: 32768 });
+    ).resolves.toMatchObject({ tokenCount: 42, contextLength: 32768 });
     expect(lastCount?.model).toBe('me');
   });
 
   it('embeds', async () => {
     const result = await llm.embed(['a', 'b c']);
-    expect(result.embeddings).toStrictEqual([
+    expect(result.embeddings.map((e) => e.values)).toStrictEqual([
       [0.5, -0.5],
       [1, 0],
     ]);

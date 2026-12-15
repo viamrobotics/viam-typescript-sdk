@@ -10,15 +10,3 @@ export interface ChatResult {
   finishReason: FinishReason | undefined;
   usage: PlainMessage<Usage> | undefined;
 }
-
-/** The result of CountTokens. */
-export interface TokenCount {
-  tokenCount: number;
-  contextLength: number;
-}
-
-/** One embedding per input, in input order. */
-export interface EmbedResult {
-  embeddings: number[][];
-  usage: PlainMessage<Usage> | undefined;
-}

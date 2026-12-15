@@ -3,12 +3,14 @@ import {
   FinishReason,
   type ChatRequest,
   type ChatResponse,
+  type CountTokensResponse,
+  type EmbedResponse,
   type Message,
   type ModelInfo,
   type Tool,
 } from '../../gen/service/chatmodel/v1/chatmodel_pb';
 import type { Resource } from '../../types';
-import type { ChatResult, EmbedResult, TokenCount } from './types';
+import type { ChatResult } from './types';
 
 /** The fields of a chat request other than the service name and extra. */
 export type ChatOptions = Omit<PartialMessage<ChatRequest>, 'name' | 'extra'>;
@@ -59,7 +61,7 @@ export interface ChatModel extends Resource {
     messages: PartialMessage<Message>[],
     options?: { model?: string; tools?: PartialMessage<Tool>[] },
     extra?: Struct,
-  ) => Promise<TokenCount>;
+  ) => Promise<PlainMessage<CountTokensResponse>>;
 
   /**
    * Embed returns an embedding vector for each input.
@@ -72,7 +74,7 @@ export interface ChatModel extends Resource {
     inputs: string[],
     options?: { model?: string; dimensions?: number },
     extra?: Struct,
-  ) => Promise<EmbedResult>;
+  ) => Promise<PlainMessage<EmbedResponse>>;
 
   /**
    * LoadAdapter loads a LoRA adapter, which is then addressable as a model by its name.
@@ -97,12 +99,6 @@ export interface ChatModel extends Resource {
    */
   unloadAdapter: (adapterName: string, extra?: Struct) => Promise<void>;
 }
-
-/** Concatenates the text parts of a message. */
-export const messageText = (message: PartialMessage<Message>): string =>
-  (message.content ?? [])
-    .map((part) => (part.part?.case === 'text' ? part.part.value : ''))
-    .join('');
 
 /** Reads a chat stream to the end and merges its deltas into one assistant message. */
 export const collectChat = async (
