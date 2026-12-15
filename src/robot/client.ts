@@ -15,7 +15,6 @@ import {
   resolveAccessToken,
 } from '../app/access-token-provider-transport';
 import { isCredential, type AccessTokenProvider, type Credentials } from '../app/viam-transport';
-import { assertExists } from '../assert';
 import { DIAL_TIMEOUT } from '../constants';
 import { writeDebugLog } from '../debug';
 import { EventDispatcher, MachineConnectionEvent } from '../events';
@@ -60,11 +59,18 @@ import { StateMachineService } from '../gen/service/statemachine/v1/state_machin
 import { TaskService } from '../gen/service/task/v1/task_connect';
 import { VisionService } from '../gen/service/vision/v1/vision_connect';
 import { WorldStateStoreService } from '../gen/service/worldstatestore/v1/world_state_store_connect';
-import { dialDirect, dialWebRTC, wrapTransportWithDebugLogging, type DialOptions } from '../rpc';
+import {
+  ConnectionClosedError,
+  dialDirect,
+  dialWebRTC,
+  wrapTransportWithDebugLogging,
+  type DialOptions,
+} from '../rpc';
 import { type ResourceName } from '../types';
 import { clientHeaders } from '../utils';
 import GRPCConnectionManager from './grpc-connection-manager';
 import type { Robot } from './robot';
+import DeferredTransport from './deferred-transport';
 import SessionManager from './session-manager';
 
 const DIAL_ABORTED_ERROR_MESSAGE = 'Dial operation aborted';
@@ -362,6 +368,12 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private transport: Transport | undefined;
 
+  /**
+   * What clients call through. It looks up the connection on every call, so clients created once
+   * follow reconnects and fail after disconnect() instead of keeping an old transport.
+   */
+  private readonly clientTransport: Transport;
+
   private connecting: Promise<void> | undefined;
 
   private connectResolve: (() => void) | undefined;
@@ -467,21 +479,17 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
 
     this.gRPCConnectionManager = new GRPCConnectionManager(
-      (): Transport => {
-        if (!this.transport) {
-          throw new Error(RobotClient.notConnectedYetStr);
-        }
-        return this.transport;
-      },
+      (): Transport => this.requireTransport(),
       () => {
         this.onDisconnect();
       },
     );
-    this.sessionManager = new SessionManager(this.serviceHost, (): Transport => {
-      if (!this.transport) {
-        throw new Error(RobotClient.notConnectedYetStr);
-      }
-      return this.transport;
+    this.sessionManager = new SessionManager(this.serviceHost, (): Transport =>
+      this.requireTransport(),
+    );
+    this.clientTransport = new DeferredTransport((): Transport => {
+      const transport = this.requireTransport();
+      return this.sessionOptions.disabled ? transport : this.sessionManager.transport;
     });
 
     // For each connection event type, add a listener to capture that
@@ -657,6 +665,18 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
 
   private static readonly notConnectedYetStr = 'not connected yet';
 
+  /**
+   * The transport of the current connection. Without one, before the first connect or after
+   * disconnect(), it throws a ConnectionClosedError: the error a closed WebRTC connection gives,
+   * which the session heartbeat also takes as its cue to stop.
+   */
+  private requireTransport(): Transport {
+    if (!this.transport) {
+      throw new ConnectionClosedError(RobotClient.notConnectedYetStr);
+    }
+    return this.transport;
+  }
+
   get robotService(): Client<typeof RobotService> {
     if (!this.robotServiceClient) {
       throw new Error(RobotClient.notConnectedYetStr);
@@ -770,16 +790,11 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
   }
 
   createServiceClient<T extends ServiceType>(svcType: T): Client<T> {
-    assertExists(this.clientTransport, RobotClient.notConnectedYetStr);
     return createClient(svcType, this.clientTransport);
   }
 
   get peerConnection(): RTCPeerConnection | undefined {
     return this.peerConn;
-  }
-
-  private get clientTransport(): Transport | undefined {
-    return this.sessionOptions.disabled ? this.transport : this.sessionManager.transport;
   }
 
   private async dialWebRTC(
@@ -1102,6 +1117,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
     }
 
     this.sessionManager.reset();
+    // Calls made after disconnect() fail instead of going out over the old connection.
+    this.transport = undefined;
     this.connectedTarget = undefined;
     this.closed = true;
     this.emit(MachineConnectionEvent.DISCONNECTED, {});
@@ -1424,11 +1441,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
         throwIfAborted();
       }
 
-      const clientTransport = this.sessionOptions.disabled
-        ? this.transport
-        : this.sessionManager.transport;
-
-      this.robotServiceClient = createClient(RobotService, clientTransport);
+      this.robotServiceClient = createClient(RobotService, this.clientTransport);
       this.connectedTarget = target;
 
       writeDebugLog('dial_success', {
