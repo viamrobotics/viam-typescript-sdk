@@ -1085,6 +1085,7 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
       this.dataChannel = undefined;
     }
 
+    this.sessionManager.stop();
     this.sessionManager.reset();
     this.connectedTarget = undefined;
     this.closed = true;
@@ -1235,6 +1236,8 @@ export class RobotClient extends EventDispatcher<RobotClientDispatchEvents> impl
      * otherwise our session and authentication context will no longer match.
      */
     if (!creds || creds !== this.savedCreds || this.sessionOptions.disabled) {
+      // The old session is over: stop keeping it alive.
+      this.sessionManager.stop();
       this.sessionManager.reset();
     }
 
