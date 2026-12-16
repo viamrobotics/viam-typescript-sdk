@@ -432,6 +432,16 @@ export * as visionApi from './gen/service/vision/v1/vision_pb';
 
 export * from './services/world-state-store';
 
+export * from './services/chat-model';
+/**
+ * Raw Protobuf interfaces for a ChatModel service.
+ *
+ * Generated with https://github.com/connectrpc/connect-es
+ *
+ * @group Raw Protobufs
+ */
+export * as chatModelApi from './gen/service/chatmodel/v1/chatmodel_pb';
+
 export * from './services/statemachine';
 /**
  * Raw Protobuf interfaces for a StateMachine service.
