@@ -442,6 +442,28 @@ export * from './services/chat-model';
  */
 export * as chatModelApi from './gen/service/chatmodel/v1/chatmodel_pb';
 
+export * from './services/statemachine';
+/**
+ * Raw Protobuf interfaces for a StateMachine service.
+ *
+ * Generated with https://github.com/connectrpc/connect-es
+ *
+ * @deprecated Use {@link StateMachineClient} instead.
+ * @group Raw Protobufs
+ */
+export * as stateMachineApi from './gen/service/statemachine/v1/state_machine_pb';
+
+export * from './services/task';
+/**
+ * Raw Protobuf interfaces for a Task service.
+ *
+ * Generated with https://github.com/connectrpc/connect-es
+ *
+ * @deprecated Use {@link TaskClient} instead.
+ * @group Raw Protobufs
+ */
+export * as taskApi from './gen/service/task/v1/task_pb';
+
 export * from './services/video';
 
 export {
