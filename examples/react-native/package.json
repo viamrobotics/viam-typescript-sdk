@@ -33,10 +33,10 @@
     "@types/jest": "^29.5.0",
     "@types/react": "^19.1.1",
     "@types/react-test-renderer": "^19.0.0",
-    "eslint": "^10.17.0",
+    "eslint": "^9.39.5",
     "prettier": "2.8.8",
     "react-test-renderer": "^19.1.1",
-    "typescript": "5.0.4"
+    "typescript": "^6.0.3"
   },
   "engines": {
     "node": ">=18"
