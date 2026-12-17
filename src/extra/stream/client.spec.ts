@@ -12,10 +12,11 @@ import {
   createRouterTransport,
   type Transport,
 } from '@connectrpc/connect';
-import { EventDispatcher } from '../../events';
+import { EventDispatcher, MachineConnectionEvent } from '../../events';
 import { StreamService } from '../../gen/stream/v1/stream_connect';
 import {
   AddStreamResponse,
+  RemoveStreamResponse,
   GetStreamOptionsResponse,
   SetStreamOptionsResponse,
 } from '../../gen/stream/v1/stream_pb';
@@ -143,6 +144,89 @@ describe('StreamClient', () => {
     await expect(streamClient.getStream(fakeCamName)).resolves.toStrictEqual(fakeStream);
     expect(addStream).toHaveBeenCalledTimes(2);
     expect(addStream).toHaveBeenCalledWith(fakeCamName);
+  });
+
+  it('a failed remove is not re-added after a reconnect', async () => {
+    mockTransport = createRouterTransport(({ service }) => {
+      service(StreamService, {
+        addStream: () => new AddStreamResponse(),
+        removeStream: () => {
+          throw ConnectError.from(new Error('not connected'));
+        },
+      });
+    });
+    streamClient = new StreamClient(robotClient);
+
+    await streamClient.add('fakecam');
+    await expect(streamClient.remove('fakecam')).rejects.toThrow('not connected');
+
+    const addStream = vi.spyOn(streamClient, 'add');
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    expect(addStream).not.toHaveBeenCalled();
+  });
+
+  it('remove waits for an in-flight add of the same stream', async () => {
+    const calls: string[] = [];
+    let finishAdd: (() => void) | undefined;
+    mockTransport = createRouterTransport(({ service }) => {
+      service(StreamService, {
+        addStream: async () => {
+          calls.push('add');
+          await new Promise<void>((resolve) => {
+            finishAdd = resolve;
+          });
+          return new AddStreamResponse();
+        },
+        removeStream: () => {
+          calls.push('remove');
+          return new RemoveStreamResponse();
+        },
+      });
+    });
+    streamClient = new StreamClient(robotClient);
+
+    const adding = streamClient.add('fakecam');
+    const removing = streamClient.remove('fakecam');
+    await vi.waitFor(() => {
+      expect(calls).toEqual(['add']);
+    });
+
+    finishAdd?.();
+    await Promise.all([adding, removing]);
+    expect(calls).toEqual(['add', 'remove']);
+
+    const addStream = vi.spyOn(streamClient, 'add');
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    expect(addStream).not.toHaveBeenCalled();
+  });
+
+  it('a failed re-add after a reconnect stays listed for the next one', async () => {
+    let addAttempts = 0;
+    mockTransport = createRouterTransport(({ service }) => {
+      service(StreamService, {
+        addStream: () => {
+          addAttempts += 1;
+          if (addAttempts > 1) {
+            throw ConnectError.from(new Error('camera not ready'));
+          }
+          return new AddStreamResponse();
+        },
+      });
+    });
+    streamClient = new StreamClient(robotClient);
+    await streamClient.add('fakecam');
+
+    const addStream = vi.spyOn(streamClient, 'add');
+    const settleReAdds = async (): Promise<unknown> =>
+      Promise.allSettled(addStream.mock.results.map((result) => result.value as Promise<void>));
+
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    await settleReAdds();
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    await settleReAdds();
+
+    expect(addStream).toHaveBeenCalledTimes(2);
+    expect(addStream).toHaveBeenCalledWith('fakecam');
   });
 
   it('getOptions returns an array of resolutions if GetStreamOptions succeeds', async () => {
