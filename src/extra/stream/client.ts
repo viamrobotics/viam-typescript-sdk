@@ -215,7 +215,8 @@ export class StreamClient extends EventDispatcher<{ track: RTCTrackEvent }> impl
         if (!stream) {
           this.off('track', handleTrack);
           reject(new Error('Received track event with no streams'));
-        } else if (stream.id === name) {
+        } else if (stream.id === name || stream.id === getValidSDPTrackName(name)) {
+          // `add` requests a remote camera's stream with `+` in place of `:`, so its track can carry either name.
           this.off('track', handleTrack);
           resolve(stream);
         }
