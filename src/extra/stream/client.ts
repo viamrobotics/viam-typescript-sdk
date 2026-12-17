@@ -41,9 +41,14 @@ export class StreamClient extends EventDispatcher<{ track: RTCTrackEvent }> impl
 
   private readonly onConnected = (): void => {
     for (const name of this.streams.values()) {
-      void this.add(name);
+      // A failed re-add stays listed, so the next reconnect tries again. The camera may still be
+      // starting after a robot restart.
+      this.add(name).catch(() => undefined);
     }
   };
+
+  /** The last add or remove queued for each stream. A stream's calls run one at a time, in order. */
+  private readonly queues = new Map<string, Promise<void>>();
 
   constructor(client: RobotClient, options: Options = {}) {
     super();
@@ -65,38 +70,70 @@ export class StreamClient extends EventDispatcher<{ track: RTCTrackEvent }> impl
     this.robotClient.off(MachineConnectionEvent.CONNECTED, this.onConnected);
   }
 
-  async add(name: string) {
-    const request = new AddStreamRequest({
-      name: getValidSDPTrackName(name),
-    });
-    this.options.requestLogger?.(request);
-    try {
-      await this.client.addStream(request);
-      this.streams.add(name);
-    } catch {
-      // Try again with just the resource name
-      request.name = name;
+  /**
+   * Starts a stream, and re-adds it after every reconnect until it is removed. Waits for an earlier
+   * add or remove of the same stream to finish first.
+   *
+   * @param name - The name of a camera component.
+   */
+  async add(name: string): Promise<void> {
+    return this.enqueue(name, async () => {
+      const request = new AddStreamRequest({
+        name: getValidSDPTrackName(name),
+      });
       this.options.requestLogger?.(request);
-      await this.client.addStream(request);
+      try {
+        await this.client.addStream(request);
+      } catch {
+        // Try again with just the resource name
+        request.name = name;
+        this.options.requestLogger?.(request);
+        await this.client.addStream(request);
+      }
       this.streams.add(name);
-    }
+    });
   }
 
-  async remove(name: string) {
-    const request = new RemoveStreamRequest({
-      name: getValidSDPTrackName(name),
-    });
-    this.options.requestLogger?.(request);
-    try {
-      await this.client.removeStream(request);
-      this.streams.delete(name);
-    } catch {
-      // Try again with just the resource name
-      request.name = name;
+  /**
+   * Stops a stream, which is no longer re-added after a reconnect even if this call throws. Waits
+   * for an earlier add or remove of the same stream to finish first, so the robot never receives
+   * the remove before the add.
+   *
+   * @param name - The name of a camera component.
+   */
+  async remove(name: string): Promise<void> {
+    return this.enqueue(name, async () => {
+      const request = new RemoveStreamRequest({
+        name: getValidSDPTrackName(name),
+      });
       this.options.requestLogger?.(request);
-      await this.client.removeStream(request);
-      this.streams.delete(name);
-    }
+      try {
+        await this.client.removeStream(request);
+      } catch {
+        // Try again with just the resource name
+        request.name = name;
+        this.options.requestLogger?.(request);
+        await this.client.removeStream(request);
+      } finally {
+        this.streams.delete(name);
+      }
+    });
+  }
+
+  private enqueue(name: string, call: () => Promise<void>): Promise<void> {
+    const previous = this.queues.get(name) ?? Promise.resolve();
+    // Runs whether the previous call succeeded or failed: its caller already received the outcome.
+    const next = previous.then(call, call);
+    this.queues.set(name, next);
+
+    const forget = (): void => {
+      if (this.queues.get(name) === next) {
+        this.queues.delete(name);
+      }
+    };
+    void next.then(forget, forget);
+
+    return next;
   }
 
   /**
