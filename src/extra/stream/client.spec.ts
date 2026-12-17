@@ -53,6 +53,36 @@ describe('StreamClient', () => {
     });
   });
 
+  it('close stops forwarding webrtc tracks', () => {
+    const onTrack = vi.fn();
+    streamClient.on('track', onTrack);
+
+    robotClient.emit('track', {} as RTCTrackEvent);
+    expect(onTrack).toHaveBeenCalledOnce();
+
+    streamClient.close();
+    robotClient.emit('track', {} as RTCTrackEvent);
+    expect(onTrack).toHaveBeenCalledOnce();
+  });
+
+  it('close stops re-adding streams after a reconnect', async () => {
+    mockTransport = createRouterTransport(({ service }) => {
+      service(StreamService, {
+        addStream: () => new AddStreamResponse(),
+      });
+    });
+    streamClient = new StreamClient(robotClient);
+    await streamClient.add('fakecam');
+
+    const addStream = vi.spyOn(streamClient, 'add');
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    expect(addStream).toHaveBeenCalledExactlyOnceWith('fakecam');
+
+    streamClient.close();
+    robotClient.emit(MachineConnectionEvent.CONNECTED, {});
+    expect(addStream).toHaveBeenCalledOnce();
+  });
+
   it('getStream creates and returns a new stream', async () => {
     const fakeCamName = 'fakecam';
     const fakeStream = { id: fakeCamName };
