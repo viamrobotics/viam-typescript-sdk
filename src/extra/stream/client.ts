@@ -29,6 +29,23 @@ export class StreamClient extends EventDispatcher<{ track: RTCTrackEvent }> impl
   private client: Client<typeof StreamService>;
   private readonly options: Options;
   private streams: Set<string>;
+  private readonly robotClient: RobotClient;
+
+  /**
+   * Currently this is emitting events for every track that we receive. In the future we'll want to
+   * partition here and have individual events for each stream.
+   */
+  private readonly onTrack = (event: RTCTrackEvent): void => {
+    this.emit('track', event);
+  };
+
+  private readonly onConnected = (): void => {
+    for (const name of this.streams.values()) {
+      // A failed re-add stays listed, so the next reconnect tries again. The camera may still be
+      // starting after a robot restart.
+      this.add(name).catch(() => undefined);
+    }
+  };
 
   /** The last add or remove queued for each stream. A stream's calls run one at a time, in order. */
   private readonly queues = new Map<string, Promise<void>>();
@@ -38,22 +55,19 @@ export class StreamClient extends EventDispatcher<{ track: RTCTrackEvent }> impl
     this.client = client.createServiceClient(StreamService);
     this.options = options;
     this.streams = new Set();
+    this.robotClient = client;
 
-    /**
-     * Currently this is emitting events for every track that we receive. In the future we'll want
-     * to partition here and have individual events for each stream.
-     */
-    client.on('track', (args) => {
-      this.emit('track', args); // Track event from RobotClient always emits an RTCTrackEvent
-    });
+    client.on('track', this.onTrack);
+    client.on(MachineConnectionEvent.CONNECTED, this.onConnected);
+  }
 
-    client.on(MachineConnectionEvent.CONNECTED, () => {
-      for (const name of this.streams.values()) {
-        // A failed re-add stays listed, so the next reconnect tries again. The camera may still be
-        // starting after a robot restart.
-        this.add(name).catch(() => undefined);
-      }
-    });
+  /**
+   * Detaches this client from its robot client. It stops emitting `track` events and no longer
+   * re-adds its streams after a reconnect. Streams it added stay open: remove them first.
+   */
+  close(): void {
+    this.robotClient.off('track', this.onTrack);
+    this.robotClient.off(MachineConnectionEvent.CONNECTED, this.onConnected);
   }
 
   /**
