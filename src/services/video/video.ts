@@ -25,8 +25,8 @@ export interface Video extends Resource {
    *
    * @param startTimestamp - Start time for the video retrieval.
    * @param endTimestamp - End time for the video retrieval.
-   * @param videoCodec - Codec for the video (e.g., "h264", "h265").
-   * @param videoContainer - Container format (e.g., "mp4", "fmp4").
+   * @param videoCodec - Codec for the video, for example "h264" or "h265".
+   * @param videoContainer - Container format, for example "mp4" or "fmp4".
    * @param extra - Additional arguments.
    * @returns An async iterable of video chunks.
    */

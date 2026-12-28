@@ -2,7 +2,7 @@
 export interface VideoChunk {
   /** Video data chunk */
   videoData: Uint8Array;
-  /** Container format (e.g., "mp4", "fmp4") */
+  /** Container format, for example "mp4" or "fmp4" */
   videoContainer: string;
   /** Request ID to match this response to its request */
   requestId: string;
