@@ -102,6 +102,22 @@ describe('StreamClient', () => {
     expect(addStream).toHaveBeenCalledExactlyOnceWith(fakeCamName);
   });
 
+  it('getStream returns a remote camera stream named with + in place of :', async () => {
+    const remoteStream = { id: 'remote+fakecam' };
+    mockTransport = createRouterTransport(({ service }) => {
+      service(StreamService, {
+        addStream: () => {
+          streamClient.emit('track', { streams: [remoteStream] } as unknown as RTCTrackEvent);
+          return new AddStreamResponse();
+        },
+      });
+    });
+
+    streamClient = new StreamClient(robotClient);
+
+    await expect(streamClient.getStream('remote:fakecam')).resolves.toStrictEqual(remoteStream);
+  });
+
   it('getStream fails when add stream fails', async () => {
     const fakeCamName = 'fakecam';
     const error = new Error('could not add stream');
